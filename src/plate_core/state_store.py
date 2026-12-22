@@ -21,6 +21,7 @@ __all__ = [
     "assert_terminal_states_have_no_outgoing",
     "save_refused",
     "clear_save_refusal",
+    "archive_corrupt_json_sidecar",
     "LOCK_WAIT_TIMEOUT_SEC",
 ]
 
@@ -239,6 +240,22 @@ def _lockfile(
 ) -> Iterator[None]:
     with _acquire_file_lock(lock_path, timeout_sec=timeout_sec):
         yield
+
+
+def archive_corrupt_json_sidecar(path: Path | str) -> None:
+    """Copy corrupt JSON bytes to ``<path>.corrupt`` under the store lock (#1476)."""
+    target = Path(path)
+    lock_path = target.with_suffix(target.suffix + ".lock")
+    with _lockfile(lock_path):
+        if not target.is_file():
+            return
+        archive = target.with_name(target.name + ".corrupt")
+        if archive.exists():
+            return
+        try:
+            archive.write_bytes(target.read_bytes())
+        except OSError:
+            pass
 
 
 def load_strict(path: Path | str) -> Any:

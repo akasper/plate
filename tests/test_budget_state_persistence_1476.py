@@ -213,6 +213,112 @@ class BudgetPersistence1476Tests(unittest.TestCase):
         dec = engine.enforce_budget(200, "probe", commit=False)
         self.assertEqual(dec.value, "pause")
 
+    def test_engine_persist_merges_external_record_spend(self):
+        with TemporaryDirectory() as tmp:
+            bdir = Path(tmp) / "budget"
+            record_budget_spend(5000, base_dir=bdir, reason="external")
+            engine = AutonomyEngine(repo=None, hydrate_durable_spend=False)
+            engine.budget_base_dir = bdir
+            engine._load_durable_spend()
+            engine.risk_tolerance = "medium"
+            engine.enabled = True
+            engine.autonomy_config = {
+                "token_budget": {"daily": 50000, "per_cycle": 8000, "action": "warn"}
+            }
+            dec = engine.enforce_budget(100, "probe", commit=True)
+            self.assertEqual(dec.value, "proceed")
+            spend = load_budget_spend(base_dir=bdir)
+            self.assertEqual(int(spend.get("spent_today") or 0), 5100)
+
+    def test_concurrent_engines_merge_spend_under_lock(self):
+        with TemporaryDirectory() as tmp:
+            bdir = Path(tmp) / "budget"
+            errors: list[BaseException] = []
+            barrier = threading.Barrier(2)
+
+            def worker(tokens: int) -> None:
+                try:
+                    barrier.wait(timeout=5)
+                    eng = AutonomyEngine(repo=None, hydrate_durable_spend=False)
+                    eng.budget_base_dir = bdir
+                    eng._load_durable_spend()
+                    eng.risk_tolerance = "medium"
+                    eng.enabled = True
+                    eng.autonomy_config = {
+                        "token_budget": {
+                            "daily": 50000,
+                            "per_cycle": 8000,
+                            "action": "warn",
+                        }
+                    }
+                    dec = eng.enforce_budget(tokens, "probe", commit=True)
+                    if dec.value != "proceed":
+                        raise AssertionError(f"expected proceed, got {dec.value!r}")
+                except BaseException as exc:
+                    errors.append(exc)
+
+            t1 = threading.Thread(target=worker, args=(300,))
+            t2 = threading.Thread(target=worker, args=(400,))
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+            self.assertEqual(errors, [])
+            spend = load_budget_spend(base_dir=bdir)
+            self.assertEqual(int(spend.get("spent_today") or 0), 700)
+
+    def test_engine_recovers_repaired_spend_without_restart(self):
+        with TemporaryDirectory() as tmp:
+            bdir = Path(tmp) / "budget"
+            path = bdir / "spend.json"
+            path.parent.mkdir(parents=True)
+            path.write_text('{"spent_today": 1', encoding="utf-8")
+            engine = AutonomyEngine(
+                repo=None,
+                hydrate_durable_spend=False,
+                archive_corrupt_spend=True,
+            )
+            engine.budget_base_dir = bdir
+            engine._load_durable_spend()
+            engine.risk_tolerance = "medium"
+            engine.enabled = True
+            engine.autonomy_config = {
+                "token_budget": {"daily": 50000, "per_cycle": 8000, "action": "warn"}
+            }
+            self.assertTrue(engine._spend_file_corrupt)
+            dec = engine.enforce_budget(10, "probe", commit=False)
+            self.assertEqual(dec.value, "pause")
+            today = __import__("datetime").datetime.now(
+                __import__("datetime").timezone.utc
+            ).date().isoformat()
+            path.write_text(
+                json.dumps(
+                    {
+                        "date": today,
+                        "spent_today": 0,
+                        "spent_this_cycle": 0,
+                        "spent_usd_today": 0.0,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            dec2 = engine.enforce_budget(25, "probe", commit=True)
+            self.assertEqual(dec2.value, "proceed")
+            self.assertFalse(engine._spend_file_corrupt)
+            spend = load_budget_spend(base_dir=bdir)
+            self.assertEqual(int(spend.get("spent_today") or 0), 25)
+
+    def test_archive_corrupt_sidecar_respects_opt_out(self):
+        with TemporaryDirectory() as tmp:
+            bdir = Path(tmp) / "budget"
+            path = bdir / "spend.json"
+            path.parent.mkdir(parents=True)
+            path.write_text("{", encoding="utf-8")
+            with self.assertRaises(CorruptStateError):
+                load_budget_spend(base_dir=bdir, archive_sidecar=False)
+            self.assertFalse(path.with_name("spend.json.corrupt").exists())
+
     def test_configurable_usd_rate(self):
         rate = usd_per_1k_tokens({"usd_per_1k_tokens": 0.01})
         self.assertAlmostEqual(rate, 0.01)
@@ -242,6 +348,19 @@ class BudgetPersistence1476Tests(unittest.TestCase):
         with self.assertRaises(PlateConfigError):
             validate_plate_config(
                 {"version": "1.2", "autonomy": {"usd_per_1k_tokens": -1}},
+                strict=True,
+            )
+        with self.assertRaises(PlateConfigError):
+            validate_plate_config(
+                {"version": "1.2", "autonomy": {"usd_per_1k_tokens": float("nan")}},
+                strict=True,
+            )
+        with self.assertRaises(PlateConfigError):
+            validate_plate_config(
+                {
+                    "version": "1.2",
+                    "autonomy": {"token_budget": {"usd_per_1k_tokens": float("inf")}},
+                },
                 strict=True,
             )
 

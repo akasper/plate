@@ -752,6 +752,94 @@ def update_handoff(
         "found": None,
         "became_accepted": False,
     }
+    gate_evidence: dict[str, Any] | None = None
+    st_norm: str | None = None
+    if status:
+        st_norm = status.lower().strip()
+        if st_norm == "accepted":
+            try:
+                preview = _load(base_dir)
+            except CorruptStateError:
+                preview = _empty_store()
+            found_preview: dict[str, Any] | None = None
+            for h in preview.get("handoffs") or []:
+                if h.get("handoff_id") == hid:
+                    found_preview = h
+                    break
+            if (
+                found_preview
+                and found_preview.get("status") != "accepted"
+                and str(found_preview.get("risk") or "medium").lower()
+                in ("high", "critical")
+            ):
+                risk_n = str(found_preview.get("risk") or "medium").lower()
+                try:
+                    from .autonomy import AutonomyEngine
+
+                    eng = AutonomyEngine(
+                        repo=None,
+                        hydrate_durable_spend=False,
+                        archive_corrupt_spend=False,
+                    )
+                    if base_dir is not None:
+                        root = Path(base_dir)
+                        eng.checkpoint_base_dir = root / "checkpoints"
+                        eng.ledger_base_dir = root / "ledger"
+                        eng.shadow_base_dir = root / "shadow"
+                    cp_id = checkpoint_id or found_preview.get("checkpoint_id")
+                    if not cp_id:
+                        cp_id = (found_preview.get("context") or {}).get("checkpoint_id")
+                    scope = {
+                        "fleet_handoff": hid,
+                        "to_agent": found_preview.get("to_agent"),
+                        "risk_level": risk_n,
+                        "procedure_risk": risk_n,
+                    }
+                    action_kind = "deploy" if risk_n == "critical" else "fleet_handoff"
+                    gate = eng.gate_high_impact(
+                        action_kind,
+                        shadow_ack=shadow_ack or None,
+                        approved=approved,
+                        checkpoint_id=str(cp_id) if cp_id else None,
+                        scope=scope,
+                        create_checkpoint=True,
+                    )
+                    if gate.get("blocked"):
+                        return {
+                            "ok": False,
+                            "blocked": True,
+                            "reason": "shadow_required",
+                            "error": gate.get("reason")
+                            or "high-impact fleet accept requires shadow_ack + approval (#645)",
+                            "shadow_gate": {
+                                "blocked": True,
+                                "mode": gate.get("mode"),
+                                "reason": gate.get("reason"),
+                                "checkpoint_id": gate.get("checkpoint_id"),
+                            },
+                            "shadow_report": gate.get("shadow_report"),
+                            "shadow_id": (gate.get("shadow_report") or {}).get("shadow_id"),
+                            "checkpoint_id": gate.get("checkpoint_id"),
+                            "handoff": dict(found_preview),
+                        }
+                    ctx_gate: dict[str, Any] = dict(found_preview.get("context") or {})
+                    if shadow_ack:
+                        ctx_gate["shadow_ack"] = shadow_ack
+                    if gate.get("shadow_report"):
+                        ctx_gate["shadow_id"] = (gate.get("shadow_report") or {}).get(
+                            "shadow_id"
+                        )
+                    if gate.get("checkpoint_id"):
+                        ctx_gate["checkpoint_id"] = gate.get("checkpoint_id")
+                    gate_evidence = ctx_gate
+                except Exception as exc:
+                    return {
+                        "ok": False,
+                        "blocked": True,
+                        "reason": "shadow_required",
+                        "error": f"high-impact fleet accept blocked: shadow gate unavailable ({exc})",
+                        "handoff": dict(found_preview),
+                    }
 
     def _locked_update(data: dict[str, Any]) -> None:
         found: dict[str, Any] | None = None
@@ -769,77 +857,14 @@ def update_handoff(
             if st not in ("open", "accepted", "done", "blocked", "cancelled"):
                 mutate_out["abort"] = {"ok": False, "error": f"invalid status: {status}"}
                 return
-            # #645/#883: high/critical accept must pass gate_high_impact before clear+dispatch
-            if st == "accepted" and found.get("status") != "accepted":
-                risk_n = str(found.get("risk") or "medium").lower()
-                if risk_n in ("high", "critical"):
-                    try:
-                        from .autonomy import AutonomyEngine
-        
-                        eng = AutonomyEngine(repo=None)
-                        if base_dir is not None:
-                            root = Path(base_dir)
-                            eng.checkpoint_base_dir = root / "checkpoints"
-                            eng.ledger_base_dir = root / "ledger"
-                            eng.shadow_base_dir = root / "shadow"
-                        # Prefer explicit checkpoint_id, then create-time handoff checkpoint
-                        cp_id = checkpoint_id or found.get("checkpoint_id")
-                        if not cp_id:
-                            cp_id = (found.get("context") or {}).get("checkpoint_id")
-                        scope = {
-                            "fleet_handoff": hid,
-                            "to_agent": found.get("to_agent"),
-                            "risk_level": risk_n,
-                            "procedure_risk": risk_n,
-                        }
-                        action_kind = "deploy" if risk_n == "critical" else "fleet_handoff"
-                        gate = eng.gate_high_impact(
-                            action_kind,
-                            shadow_ack=shadow_ack or None,
-                            approved=approved,
-                            checkpoint_id=str(cp_id) if cp_id else None,
-                            scope=scope,
-                            create_checkpoint=True,
-                        )
-                        if gate.get("blocked"):
-                            mutate_out["abort"] = {
-                                "ok": False,
-                                "blocked": True,
-                                "reason": "shadow_required",
-                                "error": gate.get("reason")
-                                or "high-impact fleet accept requires shadow_ack + approval (#645)",
-                                "shadow_gate": {
-                                    "blocked": True,
-                                    "mode": gate.get("mode"),
-                                    "reason": gate.get("reason"),
-                                    "checkpoint_id": gate.get("checkpoint_id"),
-                                },
-                                "shadow_report": gate.get("shadow_report"),
-                                "shadow_id": (gate.get("shadow_report") or {}).get("shadow_id"),
-                                "checkpoint_id": gate.get("checkpoint_id"),
-                                "handoff": dict(found),
-                            }
-                            return
-                        # Persist gate evidence on handoff context
-                        ctx_gate = dict(found.get("context") or {})
-                        if shadow_ack:
-                            ctx_gate["shadow_ack"] = shadow_ack
-                        if gate.get("shadow_report"):
-                            ctx_gate["shadow_id"] = (
-                                gate.get("shadow_report") or {}
-                            ).get("shadow_id")
-                        if gate.get("checkpoint_id"):
-                            ctx_gate["checkpoint_id"] = gate.get("checkpoint_id")
-                        found["context"] = ctx_gate
-                    except Exception as exc:
-                        mutate_out["abort"] = {
-                            "ok": False,
-                            "blocked": True,
-                            "reason": "shadow_required",
-                            "error": f"high-impact fleet accept blocked: shadow gate unavailable ({exc})",
-                            "handoff": dict(found),
-                        }
-                        return
+            if (
+                st == "accepted"
+                and gate_evidence is not None
+                and found.get("status") != "accepted"
+            ):
+                ctx = dict(found.get("context") or {})
+                ctx.update(gate_evidence)
+                found["context"] = ctx
             # Accepting a blocked human/high-risk handoff clears block
             if st == "accepted" and found.get("status") == "blocked":
                 ctx = dict(found.get("context") or {})

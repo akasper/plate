@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -397,9 +398,10 @@ def validate_plate_config(config: dict[str, Any], *, strict: bool = False) -> No
                     raise PlateConfigError(
                         f"autonomy.token_budget.usd_per_1k_tokens must be a number, got {rate_tb!r}"
                     )
-                if float(rate_tb) < 0:
+                rate_f = float(rate_tb)
+                if not math.isfinite(rate_f) or rate_f < 0:
                     raise PlateConfigError(
-                        "autonomy.token_budget.usd_per_1k_tokens must be nonnegative"
+                        "autonomy.token_budget.usd_per_1k_tokens must be a finite nonnegative number"
                     )
         rate_auto = auto.get("usd_per_1k_tokens")
         if rate_auto is not None:
@@ -407,8 +409,11 @@ def validate_plate_config(config: dict[str, Any], *, strict: bool = False) -> No
                 raise PlateConfigError(
                     f"autonomy.usd_per_1k_tokens must be a number, got {rate_auto!r}"
                 )
-            if float(rate_auto) < 0:
-                raise PlateConfigError("autonomy.usd_per_1k_tokens must be nonnegative")
+            rate_f = float(rate_auto)
+            if not math.isfinite(rate_f) or rate_f < 0:
+                raise PlateConfigError(
+                    "autonomy.usd_per_1k_tokens must be a finite nonnegative number"
+                )
         allowed_auto = {
             "enabled",
             "risk_tolerance",

@@ -26,7 +26,13 @@ from .procutil import run_hidden
 from .epics import get_epic_status
 from .health import get_health
 from .plate_config import load_plate_config, get_plate_config_report
-from .state_store import CorruptStateError, locked_json, save_refused
+from .state_store import (
+    CorruptStateError,
+    archive_corrupt_json_sidecar,
+    clear_save_refusal,
+    locked_json,
+    save_refused,
+)
 
 # Durable shadow previews (#645 harden): survive process restarts so shadow_ack works
 # across MCP/CLI sessions. Mirrors .agentic/checkpoints and .agentic/ledger layout.
@@ -280,20 +286,31 @@ def budget_spend_is_corrupt(*, base_dir: Path | None = None) -> bool:
     return save_refused(_budget_spend_path(base_dir))
 
 
-def _archive_corrupt_budget_spend(path: Path) -> None:
-    """Preserve corrupt spend bytes for operator inspection (original path unchanged)."""
-    if not path.is_file():
-        return
-    archive = path.with_name(path.name + ".corrupt")
-    if archive.exists():
-        return
-    try:
-        archive.write_bytes(path.read_bytes())
-    except OSError:
-        pass
+def _ensure_spend_utc_day(data: dict[str, Any], today: str) -> None:
+    """Roll durable spend counters forward when the stored UTC day is stale."""
+    stored_day = str(data.get("date") or data.get("day") or "")
+    if stored_day != today:
+        try:
+            throttled = int(data.get("throttled_actions") or 0)
+        except (TypeError, ValueError):
+            throttled = 0
+        data.clear()
+        data.update(
+            {
+                "date": today,
+                "spent_today": 0,
+                "spent_this_cycle": 0,
+                "spent_usd_today": 0.0,
+                "throttled_actions": throttled,
+            }
+        )
+    else:
+        data["date"] = today
 
 
-def load_budget_spend(*, base_dir: Path | None = None) -> dict[str, Any]:
+def load_budget_spend(
+    *, base_dir: Path | None = None, archive_sidecar: bool = True
+) -> dict[str, Any]:
     """Load durable spend counters for #634 (empty dict if missing).
 
     Corrupt spend files raise ``CorruptStateError`` (fail-closed; #1476).
@@ -308,11 +325,13 @@ def load_budget_spend(*, base_dir: Path | None = None) -> dict[str, Any]:
     try:
         data = load_strict(path)
     except CorruptStateError:
-        _archive_corrupt_budget_spend(path)
+        if archive_sidecar:
+            archive_corrupt_json_sidecar(path)
         raise
     if not isinstance(data, dict):
         _mark_corrupt(path)
-        _archive_corrupt_budget_spend(path)
+        if archive_sidecar:
+            archive_corrupt_json_sidecar(path)
         raise CorruptStateError(f"expected JSON object at {path}")
     return data
 
@@ -363,21 +382,7 @@ def record_budget_spend(
         }
     try:
         with locked_json(path, missing_factory=lambda: {"date": today}) as data:
-            stored_day = str(data.get("date") or data.get("day") or "")
-            if stored_day != today:
-                throttled = int(data.get("throttled_actions") or 0)
-                data.clear()
-                data.update(
-                    {
-                        "date": today,
-                        "spent_today": 0,
-                        "spent_this_cycle": 0,
-                        "spent_usd_today": 0.0,
-                        "throttled_actions": throttled,
-                    }
-                )
-            else:
-                data["date"] = today
+            _ensure_spend_utc_day(data, today)
             try:
                 spent_today = int(data.get("spent_today") or 0)
             except (TypeError, ValueError):
@@ -796,9 +801,17 @@ class AutonomyEngine:
     executes (deterministic or delegate via trigger comments), logs with markers + usage.
     """
 
-    def __init__(self, repo: str | None = None, client: Any = None):
+    def __init__(
+        self,
+        repo: str | None = None,
+        client: Any = None,
+        *,
+        hydrate_durable_spend: bool = True,
+        archive_corrupt_spend: bool = True,
+    ):
         self.repo = repo
         self.client = client
+        self._archive_corrupt_spend = archive_corrupt_spend
         self.config = load_plate_config()
         # Autonomy section is opt-in only (absent .plate or absent 'autonomy' key => off / legacy AUTONOMOUS_MODE only per #470/#476 contract).
         # DEFAULT_CONFIG now conservative (enabled=False, risk=off) to address review feedback; user .plate section is the explicit on-ramp.
@@ -824,7 +837,12 @@ class AutonomyEngine:
         self.budget_base_dir: Path | None = None  # tests override; default BUDGET_DIR
         self.ledger_base_dir: Path | None = None  # tests override; default LEDGER_DIR
         self._spend_file_corrupt: bool = False
-        self._load_durable_spend()
+        self._spend_sync_baseline_today: int = 0
+        self._spend_sync_baseline_cycle: int = 0
+        self._spend_sync_baseline_usd: float = 0.0
+        self._spend_hydrated_path: str | None = None
+        if hydrate_durable_spend:
+            self._load_durable_spend()
 
     def _ledger_record(
         self,
@@ -862,25 +880,19 @@ class AutonomyEngine:
         except Exception:
             return None
 
-    def _load_durable_spend(self) -> None:
-        """Hydrate spend counters from .agentic/budget/spend.json for process-safe #634 enforcement."""
-        path = _budget_spend_path(self.budget_base_dir)
-        if budget_spend_is_corrupt(base_dir=self.budget_base_dir):
-            self._spend_file_corrupt = True
-            return
-        try:
-            data = load_budget_spend(base_dir=self.budget_base_dir)
-        except CorruptStateError:
-            self._spend_file_corrupt = True
-            _archive_corrupt_budget_spend(path)
-            return
-        self._spend_file_corrupt = False
-        if not data:
-            return
-        today = datetime.now(timezone.utc).date().isoformat()
-        if str(data.get("date") or "") != today:
-            # Stale day — leave zeros; next save rewrites
-            return
+    def _sync_spend_baselines_from_counters(self) -> None:
+        self._spend_sync_baseline_today = int(self._spent_today)
+        self._spend_sync_baseline_cycle = int(self._spent_this_cycle)
+        self._spend_sync_baseline_usd = float(self._spent_usd_today)
+
+    def _ensure_spend_path_synced(self) -> None:
+        """Reload when ``budget_base_dir`` changes after construction (tests / MCP)."""
+        path_key = str(_budget_spend_path(self.budget_base_dir).resolve())
+        if self._spend_hydrated_path != path_key:
+            self._load_durable_spend()
+            self._spend_hydrated_path = path_key
+
+    def _apply_store_spend_to_engine(self, data: dict[str, Any]) -> None:
         try:
             self._spent_today = int(data.get("spent_today") or 0)
             self._spent_this_cycle = int(data.get("spent_this_cycle") or 0)
@@ -889,22 +901,99 @@ class AutonomyEngine:
             self._last_reset = datetime.now(timezone.utc).date()
         except (TypeError, ValueError):
             pass
+        self._sync_spend_baselines_from_counters()
 
-    def _persist_spend(self) -> None:
-        """Best-effort durable write after budget mutations."""
-        if self._spend_file_corrupt or budget_spend_is_corrupt(base_dir=self.budget_base_dir):
+    def _load_durable_spend(self) -> None:
+        """Hydrate spend counters from .agentic/budget/spend.json for process-safe #634 enforcement."""
+        path = _budget_spend_path(self.budget_base_dir)
+        path_key = str(path.resolve())
+        archive = self._archive_corrupt_spend
+        if budget_spend_is_corrupt(base_dir=self.budget_base_dir):
+            self._spend_file_corrupt = True
+            self._spend_hydrated_path = path_key
             return
         try:
-            save_budget_spend(
-                {
-                    "date": self._last_reset.isoformat(),
-                    "spent_today": int(self._spent_today),
-                    "spent_this_cycle": int(self._spent_this_cycle),
-                    "spent_usd_today": float(self._spent_usd_today),
+            data = load_budget_spend(
+                base_dir=self.budget_base_dir,
+                archive_sidecar=archive,
+            )
+        except CorruptStateError:
+            self._spend_file_corrupt = True
+            self._spend_hydrated_path = path_key
+            return
+        self._spend_file_corrupt = False
+        if not data:
+            self._sync_spend_baselines_from_counters()
+            self._spend_hydrated_path = path_key
+            return
+        today = datetime.now(timezone.utc).date().isoformat()
+        if str(data.get("date") or "") != today:
+            self._sync_spend_baselines_from_counters()
+            self._spend_hydrated_path = path_key
+            return
+        self._apply_store_spend_to_engine(data)
+        self._spend_hydrated_path = path_key
+
+    def _try_recover_spend_corrupt(self) -> bool:
+        """Re-open repaired spend.json without restarting the engine (#1476 troubleshooting)."""
+        if not self._spend_file_corrupt and not budget_spend_is_corrupt(
+            base_dir=self.budget_base_dir
+        ):
+            return True
+        path = _budget_spend_path(self.budget_base_dir)
+        if not clear_save_refusal(path):
+            return False
+        self._spend_file_corrupt = False
+        self._load_durable_spend()
+        return not self._spend_file_corrupt
+
+    def _persist_spend(self) -> None:
+        """Best-effort durable write after budget mutations (merged under lock, #1476)."""
+        self._ensure_spend_path_synced()
+        if not self._try_recover_spend_corrupt():
+            return
+        if self._spend_file_corrupt or budget_spend_is_corrupt(base_dir=self.budget_base_dir):
+            return
+        today = datetime.now(timezone.utc).date().isoformat()
+        path = _budget_spend_path(self.budget_base_dir)
+        try:
+            with locked_json(
+                path,
+                missing_factory=lambda: {
+                    "date": today,
+                    "spent_today": 0,
+                    "spent_this_cycle": 0,
+                    "spent_usd_today": 0.0,
                     "throttled_actions": int(self.throttled_actions),
                 },
-                base_dir=self.budget_base_dir,
-            )
+            ) as data:
+                _ensure_spend_utc_day(data, today)
+                try:
+                    disk_today = int(data.get("spent_today") or 0)
+                except (TypeError, ValueError):
+                    disk_today = 0
+                try:
+                    disk_cycle = int(data.get("spent_this_cycle") or 0)
+                except (TypeError, ValueError):
+                    disk_cycle = 0
+                try:
+                    disk_usd = float(data.get("spent_usd_today") or 0.0)
+                except (TypeError, ValueError):
+                    disk_usd = 0.0
+                delta_today = int(self._spent_today) - int(self._spend_sync_baseline_today)
+                delta_cycle = int(self._spent_this_cycle) - int(
+                    self._spend_sync_baseline_cycle
+                )
+                delta_usd = float(self._spent_usd_today) - float(
+                    self._spend_sync_baseline_usd
+                )
+                data["spent_today"] = disk_today + delta_today
+                data["spent_this_cycle"] = disk_cycle + delta_cycle
+                data["spent_usd_today"] = round(disk_usd + delta_usd, 6)
+                data["throttled_actions"] = int(self.throttled_actions)
+                data["updated_at"] = datetime.now(timezone.utc).isoformat()
+                committed = dict(data)
+            self._apply_store_spend_to_engine(committed)
         except (OSError, CorruptStateError):
             pass
 
@@ -1481,6 +1570,9 @@ class AutonomyEngine:
         if not self.enabled or self.risk_tolerance == "off":
             return Decision.PROCEED  # explicit off or disabled: no autonomous budget enforcement
 
+        self._ensure_spend_path_synced()
+        if not self._try_recover_spend_corrupt():
+            return Decision.PAUSE
         if self._spend_file_corrupt or budget_spend_is_corrupt(base_dir=self.budget_base_dir):
             return Decision.PAUSE
 
