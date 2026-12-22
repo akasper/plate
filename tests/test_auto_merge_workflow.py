@@ -51,7 +51,7 @@ def extract_check_script(workflow_text: str) -> str:
     return body
 
 
-# Mirrors resolveAutonomy / pathBlocked / prRiskAllowed in auto-merge.yml (stdlib only).
+# Mirrors parsePlateConfig / resolveAutonomy / pathBlocked in auto-merge.yml (stdlib only).
 RISK_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 DENY_EXACT = frozenset(
     {
@@ -62,6 +62,9 @@ DENY_EXACT = frozenset(
         ".plate",
         "src/plate_core/template_payload/AGENTS.md",
         "src/plate_core/template_payload/SECURITY.md",
+        "src/plate_core/template_payload/SPEC.md",
+        "src/plate_core/template_payload/README.md",
+        "src/plate_core/template_payload/.plate",
         "src/plate_core/template_payload/.github/CODEOWNERS",
     }
 )
@@ -70,6 +73,105 @@ DENY_PREFIXES = (
     "src/plate_core/template_payload/.github/workflows/",
 )
 BLOCKED_NEED = frozenset({"need:human-review", "need:security-review"})
+
+
+def is_plain_object(value: object) -> bool:
+    return isinstance(value, dict)
+
+
+def parse_yaml_scalar(token: str | None) -> object:
+    s = str(token or "").strip()
+    if not s:
+        return None
+    if s in ("null", "~"):
+        return None
+    if s == "true":
+        return True
+    if s == "false":
+        return False
+    if s == "[]":
+        return []
+    if s == "{}":
+        return {}
+    if re.fullmatch(r"-?\d+(\.\d+)?", s):
+        return float(s) if "." in s else int(s)
+    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
+        return s[1:-1]
+    return s
+
+
+def parse_plate_config_simple_yaml(text: str) -> dict | None:
+    lines = text.splitlines()
+    root: dict = {}
+    in_autonomy_block = False
+    autonomy: dict = {}
+
+    def flush_autonomy_block() -> None:
+        nonlocal in_autonomy_block
+        if not in_autonomy_block:
+            return
+        root["autonomy"] = autonomy if autonomy else {}
+        in_autonomy_block = False
+
+    top_re = re.compile(r"^([A-Za-z_][\w-]*)\s*:\s*(.*)$")
+    nested_re = re.compile(r"^\s+([A-Za-z_][\w-]*)\s*:\s*(.*)$")
+
+    for line in lines:
+        trimmed = line.strip()
+        if not trimmed or trimmed.startswith("#"):
+            continue
+
+        if not in_autonomy_block:
+            top = top_re.match(trimmed)
+            if not top:
+                return None
+            key, rest = top.group(1), top.group(2).strip()
+            if key == "autonomy":
+                if rest:
+                    root["autonomy"] = parse_yaml_scalar(rest)
+                else:
+                    in_autonomy_block = True
+                continue
+            flush_autonomy_block()
+            root[key] = parse_yaml_scalar(rest)
+            continue
+
+        if re.match(r"^\S", line):
+            flush_autonomy_block()
+            top = top_re.match(trimmed)
+            if not top:
+                return None
+            key, rest = top.group(1), top.group(2).strip()
+            if key == "autonomy":
+                if rest:
+                    root["autonomy"] = parse_yaml_scalar(rest)
+                else:
+                    in_autonomy_block = True
+                continue
+            root[key] = parse_yaml_scalar(rest)
+            continue
+
+        nested = nested_re.match(line)
+        if not nested:
+            return None
+        autonomy[nested.group(1)] = parse_yaml_scalar(nested.group(2).strip())
+
+    if in_autonomy_block:
+        root["autonomy"] = autonomy if autonomy else {}
+
+    return root if root else None
+
+
+def parse_plate_config(raw: str) -> object | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        import json
+
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return parse_plate_config_simple_yaml(text)
 
 
 def path_blocked(filename: str) -> bool:
@@ -81,34 +183,36 @@ def path_blocked(filename: str) -> bool:
 
 
 def resolve_autonomy(
-    plate: dict | None, has_legacy_marker: bool, plate_file_present: bool
+    plate: object | None, has_legacy_marker: bool, plate_file_present: bool
 ) -> dict:
-    if plate_file_present and plate is None:
-        return {"active": False, "tolerance": "off", "source": "plate"}
-    if (
-        plate is not None
-        and plate.get("autonomy") is not None
-        and (
-            not isinstance(plate.get("autonomy"), dict)
-            or isinstance(plate.get("autonomy"), list)
-        )
-    ):
-        return {"active": False, "tolerance": "off", "source": "plate"}
-    has_section = (
-        plate
-        and isinstance(plate.get("autonomy"), dict)
-        and not isinstance(plate.get("autonomy"), list)
-    )
-    if has_section:
-        aut = plate["autonomy"]
-        enabled = aut.get("enabled") is True
-        tolerance = str(aut.get("risk_tolerance") or "off").lower()
-        if not enabled or tolerance == "off":
-            return {"active": False, "tolerance": tolerance, "source": "plate"}
-        return {"active": True, "tolerance": tolerance, "source": "plate"}
+    def inactive(reason: str = "`.plate` unreadable or invalid") -> dict:
+        return {"active": False, "tolerance": "off", "source": "plate", "reason": reason}
+
+    if plate_file_present:
+        if not is_plain_object(plate):
+            return inactive()
+        assert isinstance(plate, dict)
+        if "autonomy" in plate:
+            aut = plate["autonomy"]
+            if aut is None or not is_plain_object(aut):
+                return inactive("invalid autonomy section in `.plate`")
+            enabled = aut.get("enabled") is True
+            tolerance = str(aut.get("risk_tolerance") or "off").lower()
+            if not enabled or tolerance == "off":
+                return {"active": False, "tolerance": tolerance, "source": "plate"}
+            return {"active": True, "tolerance": tolerance, "source": "plate"}
+        if has_legacy_marker:
+            return {"active": True, "tolerance": "low", "source": "legacy_marker"}
+        return inactive("no `.plate` autonomy section and no legacy marker")
+
     if has_legacy_marker:
         return {"active": True, "tolerance": "low", "source": "legacy_marker"}
     return {"active": False, "tolerance": "off", "source": "none"}
+
+
+def legacy_active_from_raw(raw: str, *, marker: bool = True) -> bool:
+    plate = parse_plate_config(raw)
+    return resolve_autonomy(plate, marker, plate_file_present=True)["active"]
 
 
 def pr_risk_allowed(pr_risk_label: str, tolerance: str) -> bool:
@@ -121,7 +225,7 @@ def pr_risk_allowed(pr_risk_label: str, tolerance: str) -> bool:
 
 def evaluate_pr(
     *,
-    plate: dict | None,
+    plate: object | None,
     has_legacy_marker: bool,
     plate_file_present: bool = False,
     risk_labels: list[str],
@@ -177,50 +281,35 @@ class AutoMergeWorkflowTests(unittest.TestCase):
             )
         )
 
-    def test_plate_unreadable_blocks_legacy_marker(self):
-        self.assertFalse(
-            evaluate_pr(
-                plate=None,
-                has_legacy_marker=True,
-                plate_file_present=True,
-                risk_labels=["risk:low"],
-                need_labels=[],
-                changed_files=["src/foo.py"],
-            )
-        )
+    def test_invalid_plate_denies_legacy_marker(self):
+        deny_samples = [
+            "version: 1\n{{{ nope: [",
+            "[1,2]",
+            '"str"',
+            "42",
+            "false",
+            '{"autonomy": null}',
+            "version: 1\nautonomy: null",
+            "version: 1\nautonomy: false",
+            "version: 1\nautonomy: []",
+            "version: 1\nautonomy: {}",
+        ]
+        for raw in deny_samples:
+            with self.subTest(raw=raw):
+                self.assertFalse(legacy_active_from_raw(raw))
 
-    def test_plate_without_autonomy_section_uses_legacy_marker(self):
-        self.assertTrue(
-            evaluate_pr(
-                plate={"version": "1.3"},
-                has_legacy_marker=True,
-                plate_file_present=True,
-                risk_labels=["risk:low"],
-                need_labels=[],
-                changed_files=["src/foo.py"],
-            )
-        )
-        self.assertFalse(
-            evaluate_pr(
-                plate={"version": "1.3"},
-                has_legacy_marker=False,
-                plate_file_present=True,
-                risk_labels=["risk:low"],
-                need_labels=[],
-                changed_files=["src/foo.py"],
-            )
-        )
+    def test_valid_plate_without_autonomy_uses_legacy_marker(self):
+        allow_samples = ['{"version": 1}', "version: 1\nproject: demo\n"]
+        for raw in allow_samples:
+            with self.subTest(raw=raw):
+                self.assertTrue(legacy_active_from_raw(raw))
+        self.assertFalse(legacy_active_from_raw('{"version": 1}', marker=False))
 
-    def test_plate_invalid_autonomy_type_blocks_legacy(self):
-        self.assertFalse(
-            evaluate_pr(
-                plate={"autonomy": []},
-                has_legacy_marker=True,
-                plate_file_present=True,
-                risk_labels=["risk:low"],
-                need_labels=[],
-                changed_files=["src/foo.py"],
-            )
+    def test_trusted_label_bots_exclude_bare_github_actions(self):
+        script = extract_check_script(read_workflow())
+        self.assertIn(
+            "TRUSTED_LABEL_BOTS = new Set(['github-actions[bot]', 'dependabot[bot]'])",
+            script,
         )
 
     def test_legacy_marker_only_low_tolerance(self):
@@ -249,6 +338,7 @@ class AutoMergeWorkflowTests(unittest.TestCase):
             evaluate_pr(
                 plate=plate,
                 has_legacy_marker=False,
+                plate_file_present=True,
                 risk_labels=["risk:medium"],
                 need_labels=[],
                 changed_files=["docs/internal.md"],
@@ -258,6 +348,7 @@ class AutoMergeWorkflowTests(unittest.TestCase):
             evaluate_pr(
                 plate=plate,
                 has_legacy_marker=False,
+                plate_file_present=True,
                 risk_labels=["risk:high"],
                 need_labels=[],
                 changed_files=["docs/internal.md"],
@@ -275,6 +366,9 @@ class AutoMergeWorkflowTests(unittest.TestCase):
             ".plate",
             "src/plate_core/template_payload/AGENTS.md",
             "src/plate_core/template_payload/SECURITY.md",
+            "src/plate_core/template_payload/SPEC.md",
+            "src/plate_core/template_payload/README.md",
+            "src/plate_core/template_payload/.plate",
             "src/plate_core/template_payload/.github/CODEOWNERS",
             "src/plate_core/template_payload/.github/workflows/auto-merge.yml",
         ):
@@ -283,6 +377,7 @@ class AutoMergeWorkflowTests(unittest.TestCase):
                     evaluate_pr(
                         plate=plate,
                         has_legacy_marker=False,
+                        plate_file_present=True,
                         risk_labels=["risk:low"],
                         need_labels=[],
                         changed_files=[path],
@@ -295,6 +390,7 @@ class AutoMergeWorkflowTests(unittest.TestCase):
             evaluate_pr(
                 plate=plate,
                 has_legacy_marker=False,
+                plate_file_present=True,
                 risk_labels=["risk:low"],
                 need_labels=["need:human-review"],
                 changed_files=["src/a.py"],
@@ -304,7 +400,8 @@ class AutoMergeWorkflowTests(unittest.TestCase):
     def test_workflow_script_contains_precedence_helpers(self):
         script = extract_check_script(read_workflow())
         self.assertIn("function resolveAutonomy", script)
-        self.assertIn("hasAutonomySection", script)
+        self.assertIn("isPlainObject", script)
+        self.assertIn("hasOwnProperty.call(plate, 'autonomy')", script)
         self.assertRegex(script, r"aut\.enabled === true")
         self.assertIn("pathBlocked", script)
         self.assertIn("template_payload/.github/workflows/", script)

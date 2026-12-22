@@ -37,6 +37,9 @@ jobs:
               '.plate',
               'src/plate_core/template_payload/AGENTS.md',
               'src/plate_core/template_payload/SECURITY.md',
+              'src/plate_core/template_payload/SPEC.md',
+              'src/plate_core/template_payload/README.md',
+              'src/plate_core/template_payload/.plate',
               'src/plate_core/template_payload/.github/CODEOWNERS',
             ]);
             const DENY_PREFIXES = [
@@ -54,89 +57,141 @@ jobs:
               return false;
             }
 
-            function parsePlateConfig(raw) {
-              if (!raw || !String(raw).trim()) return null;
-              try {
-                return JSON.parse(raw);
-              } catch (jsonErr) {
-                try {
-                  const lines = String(raw).split(/\r?\n/);
-                  const out = {};
-                  let inAutonomy = false;
-                  let autonomy = {};
-                  for (const line of lines) {
-                    const trimmed = line.trim();
-                    if (trimmed === 'autonomy:' || trimmed.startsWith('autonomy:')) {
-                      inAutonomy = true;
-                      continue;
+            function isPlainObject(value) {
+              return value !== null && typeof value === 'object' && !Array.isArray(value);
+            }
+
+            function parseYamlScalar(token) {
+              const s = String(token ?? '').trim();
+              if (!s) return undefined;
+              if (s === 'null' || s === '~') return null;
+              if (s === 'true') return true;
+              if (s === 'false') return false;
+              if (s === '[]') return [];
+              if (s === '{}') return {};
+              if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+              if (
+                (s.startsWith('"') && s.endsWith('"')) ||
+                (s.startsWith("'") && s.endsWith("'"))
+              ) {
+                return s.slice(1, -1);
+              }
+              return s;
+            }
+
+            function parsePlateConfigSimpleYaml(text) {
+              const lines = String(text).split(/\r?\n/);
+              const root = {};
+              let inAutonomyBlock = false;
+              const autonomy = {};
+
+              const flushAutonomyBlock = () => {
+                if (!inAutonomyBlock) return;
+                root.autonomy = Object.keys(autonomy).length ? autonomy : {};
+                inAutonomyBlock = false;
+              };
+
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed || trimmed.startsWith('#')) continue;
+
+                if (!inAutonomyBlock) {
+                  const top = trimmed.match(/^([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
+                  if (!top) return null;
+                  const key = top[1];
+                  const rest = top[2].trim();
+                  if (key === 'autonomy') {
+                    if (rest) {
+                      root.autonomy = parseYamlScalar(rest);
+                    } else {
+                      inAutonomyBlock = true;
                     }
-                    if (inAutonomy) {
-                      if (/^\w/.test(line) && !line.startsWith(' ')) {
-                        inAutonomy = false;
-                      } else {
-                        const m = trimmed.match(/^([a-z_]+):\s*(.+)$/i);
-                        if (m) {
-                          let val = m[2].replace(/^["']|["']$/g, '');
-                          if (val === 'true') val = true;
-                          if (val === 'false') val = false;
-                          autonomy[m[1]] = val;
-                        }
-                      }
-                    }
+                    continue;
                   }
-                  if (Object.keys(autonomy).length) {
-                    return { autonomy };
-                  }
-                  if (/^\s*version\s*:/m.test(String(raw))) {
-                    return {};
-                  }
-                } catch (yamlErr) {
-                  /* fall through */
+                  flushAutonomyBlock();
+                  root[key] = parseYamlScalar(rest);
+                  continue;
                 }
-                return null;
+
+                if (/^\S/.test(line)) {
+                  flushAutonomyBlock();
+                  const top = trimmed.match(/^([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
+                  if (!top) return null;
+                  const key = top[1];
+                  const rest = top[2].trim();
+                  if (key === 'autonomy') {
+                    if (rest) {
+                      root.autonomy = parseYamlScalar(rest);
+                    } else {
+                      inAutonomyBlock = true;
+                    }
+                    continue;
+                  }
+                  root[key] = parseYamlScalar(rest);
+                  continue;
+                }
+
+                const nested = line.match(/^\s+([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
+                if (!nested) return null;
+                autonomy[nested[1]] = parseYamlScalar(nested[2].trim());
+              }
+
+              if (inAutonomyBlock) {
+                root.autonomy = Object.keys(autonomy).length ? autonomy : {};
+              }
+              return Object.keys(root).length ? root : null;
+            }
+
+            function parsePlateConfig(raw) {
+              const text = String(raw ?? '').trim();
+              if (!text) return null;
+              try {
+                return JSON.parse(text);
+              } catch (jsonErr) {
+                return parsePlateConfigSimpleYaml(text);
               }
             }
 
             function resolveAutonomy(plate, hasLegacyMarker, plateFilePresent) {
-              if (plateFilePresent && plate === null) {
-                return {
-                  active: false,
-                  tolerance: 'off',
-                  source: 'plate',
-                  reason: '`.plate` unreadable or invalid',
-                };
-              }
-              if (
-                plate &&
-                plate.autonomy !== undefined &&
-                (typeof plate.autonomy !== 'object' || Array.isArray(plate.autonomy))
-              ) {
-                return {
-                  active: false,
-                  tolerance: 'off',
-                  source: 'plate',
-                  reason: 'invalid autonomy section type in `.plate`',
-                };
-              }
-              const hasAutonomySection =
-                plate &&
-                plate.autonomy &&
-                typeof plate.autonomy === 'object' &&
-                !Array.isArray(plate.autonomy);
-              if (hasAutonomySection) {
-                const aut = plate.autonomy;
-                const enabled = aut.enabled === true;
-                const tolerance = String(aut.risk_tolerance || 'off').toLowerCase();
-                if (!enabled || tolerance === 'off') {
+              const inactive = (reason) => ({
+                active: false,
+                tolerance: 'off',
+                source: 'plate',
+                reason,
+              });
+
+              if (plateFilePresent) {
+                if (!isPlainObject(plate)) {
+                  return inactive('`.plate` unreadable or invalid');
+                }
+                if (Object.prototype.hasOwnProperty.call(plate, 'autonomy')) {
+                  const aut = plate.autonomy;
+                  if (aut === null || !isPlainObject(aut)) {
+                    return inactive('invalid autonomy section in `.plate`');
+                  }
+                  const enabled = aut.enabled === true;
+                  const tolerance = String(aut.risk_tolerance || 'off').toLowerCase();
+                  if (!enabled || tolerance === 'off') {
+                    return {
+                      active: false,
+                      tolerance,
+                      source: 'plate',
+                      reason: '`.plate` autonomy disabled or risk_tolerance=off',
+                    };
+                  }
+                  return { active: true, tolerance, source: 'plate', reason: '' };
+                }
+                if (hasLegacyMarker) {
                   return {
-                    active: false,
-                    tolerance,
-                    source: 'plate',
-                    reason: '`.plate` autonomy disabled or risk_tolerance=off',
+                    active: true,
+                    tolerance: 'low',
+                    source: 'legacy_marker',
+                    reason: '',
                   };
                 }
-                return { active: true, tolerance, source: 'plate', reason: '' };
+                return inactive('no `.plate` autonomy section and no legacy marker');
               }
+
               if (hasLegacyMarker) {
                 return {
                   active: true,
@@ -179,11 +234,7 @@ jobs:
             let active = false;
             const warnings = [];
 
-            const TRUSTED_LABEL_BOTS = new Set([
-              'github-actions[bot]',
-              'github-actions',
-              'dependabot[bot]',
-            ]);
+            const TRUSTED_LABEL_BOTS = new Set(['github-actions[bot]', 'dependabot[bot]']);
             const sender = context.payload.sender;
             const senderLogin = sender?.login || '';
             if (TRUSTED_LABEL_BOTS.has(senderLogin)) {
