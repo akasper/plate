@@ -401,6 +401,7 @@ jobs:
           github.event_name == 'pull_request_review_comment'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATE_GATES_RUNTIME_UNAVAILABLE: ${{ vars.PLATE_GATES_RUNTIME_UNAVAILABLE }}
         run: |
           # pr-gates failure marker: main-source
           set -euo pipefail
@@ -417,11 +418,16 @@ jobs:
           elif python3 -c "import plate_core.pr_main_source_gate" 2>/dev/null; then
             run_main_source_gate
           else
-            python3 -m pip install --quiet --disable-pip-version-check "plate-core==0.12.0" || true
+            python3 -m pip install --quiet --disable-pip-version-check "plate-core==0.12.1" || true
             if python3 -c "import plate_core.pr_main_source_gate" 2>/dev/null; then
               run_main_source_gate
-            else
-              echo "::warning title=Main source (warn-only)::plate-core runtime unavailable; skipping main-source gate until plate-core is installed."
+                        else
+              if [ "${PLATE_GATES_RUNTIME_UNAVAILABLE:-}" = "warn" ]; then
+                echo "::warning title=Main source (warn-only)::plate-core runtime unavailable; gate downgraded by PLATE_GATES_RUNTIME_UNAVAILABLE=warn."
+              else
+                echo "::error title=Main source::plate-core runtime unavailable; install plate-core or set PLATE_GATES_RUNTIME_UNAVAILABLE=warn to downgrade."
+                exit 1
+              fi
             fi
           fi
 
@@ -433,6 +439,7 @@ jobs:
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          PLATE_GATES_RUNTIME_UNAVAILABLE: ${{ vars.PLATE_GATES_RUNTIME_UNAVAILABLE }}
         run: |
           # pr-gates failure marker: release-window
           set -euo pipefail
@@ -448,11 +455,16 @@ jobs:
           elif python3 -c "import plate_core.pr_release_window_gate" 2>/dev/null; then
             run_release_window_gate
           else
-            python3 -m pip install --quiet --disable-pip-version-check "plate-core==0.12.0" || true
+            python3 -m pip install --quiet --disable-pip-version-check "plate-core==0.12.1" || true
             if python3 -c "import plate_core.pr_release_window_gate" 2>/dev/null; then
               run_release_window_gate
-            else
-              echo "::warning title=Release window (warn-only)::plate-core runtime unavailable; skipping release-window gate until plate-core is installed."
+                        else
+              if [ "${PLATE_GATES_RUNTIME_UNAVAILABLE:-}" = "warn" ]; then
+                echo "::warning title=Release window (warn-only)::plate-core runtime unavailable; gate downgraded by PLATE_GATES_RUNTIME_UNAVAILABLE=warn."
+              else
+                echo "::error title=Release window::plate-core runtime unavailable; install plate-core or set PLATE_GATES_RUNTIME_UNAVAILABLE=warn to downgrade."
+                exit 1
+              fi
             fi
           fi
 
@@ -463,6 +475,7 @@ jobs:
           github.event_name == 'pull_request_review_comment'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATE_GATES_RUNTIME_UNAVAILABLE: ${{ vars.PLATE_GATES_RUNTIME_UNAVAILABLE }}
         run: |
           # pr-gates failure marker: Reviewer model must differ from author model
           set -euo pipefail
@@ -477,11 +490,16 @@ jobs:
           elif python3 -c "import plate_core.pr_reviewer_model_gate" 2>/dev/null; then
             run_reviewer_model_gate
           else
-            python3 -m pip install --quiet --disable-pip-version-check "plate-core==0.12.0" || true
+            python3 -m pip install --quiet --disable-pip-version-check "plate-core==0.12.1" || true
             if python3 -c "import plate_core.pr_reviewer_model_gate" 2>/dev/null; then
               run_reviewer_model_gate
-            else
-              echo "::warning title=Reviewer model (warn-only)::plate-core runtime unavailable; skipping reviewer model gate until plate-core is installed."
+                        else
+              if [ "${PLATE_GATES_RUNTIME_UNAVAILABLE:-}" = "warn" ]; then
+                echo "::warning title=Reviewer model (warn-only)::plate-core runtime unavailable; gate downgraded by PLATE_GATES_RUNTIME_UNAVAILABLE=warn."
+              else
+                echo "::error title=Reviewer model::plate-core runtime unavailable; install plate-core or set PLATE_GATES_RUNTIME_UNAVAILABLE=warn to downgrade."
+                exit 1
+              fi
             fi
           fi
 
@@ -536,27 +554,11 @@ jobs:
               .filter((file) => file.status !== 'removed')
               .map((file) => file.filename);
             core.info(`Changed files:\n${changed.join('\n')}`);
-            // Fragment-first: require a fragment in .agentic/releases/unreleased/
-            const hasFragment = changed.some(
-              (file) =>
-                file.startsWith('.agentic/releases/unreleased/') &&
-                file.endsWith('.json')
-            );
-            // Also accept legacy flat files for backward compat
-            const hasLegacyFile = changed.some(
-              (file) =>
-                file.startsWith('.agentic/releases/') &&
-                !file.startsWith('.agentic/releases/unreleased/') &&
-                file.endsWith('.json')
-            );
-            const hasReleaseChangeFile = hasFragment || hasLegacyFile;
+            const fragmentPath = /^\.agentic\/releases\/(?:unreleased|epic-\d+-[^\/]+)\/[^\/]+\.json$/i;
+            const hasReleaseChangeFile = changed.some((file) => fragmentPath.test(file));
             if (!hasReleaseChangeFile) {
-              core.setFailed(
-                'Feature and Hardening pull requests must include per-feature change files (a release fragment) in .agentic/releases/unreleased/<slug>.json. ' +
-                'See .agentic/releases/unreleased/README.md for the required schema. ' +
-                'If this PR is not a Feature or Hardening PR, remove the type label.'
-              );
-            }
+                          core.setFailed('Feature and Hardening pull requests must include a release fragment JSON under .agentic/releases/unreleased/<slug>.json or .agentic/releases/epic-<NNN>-<slug>/<file>.json. See .agentic/releases/unreleased/README.md for the required schema. If this PR is not a Feature or Hardening PR, remove the type label.');
+                        }
 
 
       - name: Gate — Feature release fragment (skip notice)
@@ -797,10 +799,11 @@ jobs:
           elif python3 -c "import plate_core.gh_actions_mark_implemented" 2>/dev/null; then
             run_mark_implemented
           else
-            python3 -m pip install --quiet --disable-pip-version-check "plate-core==0.12.0" || true
+            python3 -m pip install --quiet --disable-pip-version-check "plate-core==0.12.1" || true
             if python3 -c "import plate_core.gh_actions_mark_implemented" 2>/dev/null; then
               run_mark_implemented
             else
+              # Post-merge side effect, not a merge gate — stay warn-only when runtime is missing.
               echo "::warning title=Integration merge (warn-only)::plate-core runtime unavailable; skipping mark-implemented until plate-core is installed."
             fi
           fi
