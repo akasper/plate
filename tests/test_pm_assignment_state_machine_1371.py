@@ -213,9 +213,23 @@ class TestPmAssignmentHelpers1371(unittest.TestCase):
         self.assertEqual(PM_COMPLETE_STATUS_TO_EVENT["proposed"], "unblock")
 
 
+def _mark_bug_loop_done_for_pm_test(bdir: Path, rid: str) -> None:
+    """Advance through the pipeline to merge_eligible, then apply the valid terminal update."""
+    from plate_core.bug_loop import advance_bug_loop, get_bug_loop, update_bug_loop
+
+    for _ in range(20):
+        run = get_bug_loop(rid, base_dir=bdir) or {}
+        if str(run.get("stage") or "") == "merge_eligible":
+            break
+        advance_bug_loop(rid, force_skip_checkpoint=True, base_dir=bdir)
+    out = update_bug_loop(rid, stage="done", status="done", base_dir=bdir)
+    if not out.get("ok"):
+        raise AssertionError(out)
+
+
 class TestPmTickBlockedComplete1371(unittest.TestCase):
     def test_blocked_assignment_completes_when_loop_done(self):
-        from plate_core.bug_loop import start_bug_loop, update_bug_loop
+        from plate_core.bug_loop import start_bug_loop
 
         with tempfile.TemporaryDirectory() as tmp:
             pm_dir = Path(tmp) / "pm"
@@ -229,7 +243,7 @@ class TestPmTickBlockedComplete1371(unittest.TestCase):
                 record_ledger=False,
             )
             rid = started["run"]["id"]
-            update_bug_loop(rid, stage="done", status="done", base_dir=bdir)
+            _mark_bug_loop_done_for_pm_test(bdir, rid)
             pm = ProjectManager(
                 repo=None,
                 state_dir=pm_dir,
@@ -288,7 +302,7 @@ class TestPmTickBlockedComplete1371(unittest.TestCase):
             self.assertEqual(len(ticks), 3)
 
     def test_tick_limit_counts_illegal_complete_as_attempt(self):
-        from plate_core.bug_loop import start_bug_loop, update_bug_loop
+        from plate_core.bug_loop import start_bug_loop
 
         with tempfile.TemporaryDirectory() as tmp:
             pm_dir = Path(tmp) / "pm"
@@ -304,7 +318,7 @@ class TestPmTickBlockedComplete1371(unittest.TestCase):
                     record_ledger=False,
                 )
                 rid = started["run"]["id"]
-                update_bug_loop(rid, stage="done", status="done", base_dir=bdir)
+                _mark_bug_loop_done_for_pm_test(bdir, rid)
                 loops.append(rid)
             pm = ProjectManager(
                 repo=None,
