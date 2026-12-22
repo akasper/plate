@@ -25,6 +25,9 @@ def read_workflow() -> str:
     texts = [p.read_text(encoding="utf-8") for p in WORKFLOW_PATHS]
     if texts[0] != texts[1]:
         raise AssertionError("auto-merge.yml drift: repo root != template payload")
+    for path, text in zip(WORKFLOW_PATHS, texts, strict=True):
+        if not text.endswith("\n"):
+            raise AssertionError(f"{path} missing trailing newline")
     return texts[0]
 
 
@@ -51,9 +54,21 @@ def extract_check_script(workflow_text: str) -> str:
 # Mirrors resolveAutonomy / pathBlocked / prRiskAllowed in auto-merge.yml (stdlib only).
 RISK_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 DENY_EXACT = frozenset(
-    {"AGENTS.md", "SPEC.md", ".github/CODEOWNERS", "README.md", ".plate"}
+    {
+        "AGENTS.md",
+        "SPEC.md",
+        ".github/CODEOWNERS",
+        "README.md",
+        ".plate",
+        "src/plate_core/template_payload/AGENTS.md",
+        "src/plate_core/template_payload/SECURITY.md",
+        "src/plate_core/template_payload/.github/CODEOWNERS",
+    }
 )
-DENY_PREFIXES = (".github/workflows/",)
+DENY_PREFIXES = (
+    ".github/workflows/",
+    "src/plate_core/template_payload/.github/workflows/",
+)
 BLOCKED_NEED = frozenset({"need:human-review", "need:security-review"})
 
 
@@ -68,13 +83,22 @@ def path_blocked(filename: str) -> bool:
 def resolve_autonomy(
     plate: dict | None, has_legacy_marker: bool, plate_file_present: bool
 ) -> dict:
+    if plate_file_present and plate is None:
+        return {"active": False, "tolerance": "off", "source": "plate"}
+    if (
+        plate is not None
+        and plate.get("autonomy") is not None
+        and (
+            not isinstance(plate.get("autonomy"), dict)
+            or isinstance(plate.get("autonomy"), list)
+        )
+    ):
+        return {"active": False, "tolerance": "off", "source": "plate"}
     has_section = (
         plate
         and isinstance(plate.get("autonomy"), dict)
         and not isinstance(plate.get("autonomy"), list)
     )
-    if plate_file_present and not has_section:
-        return {"active": False, "tolerance": "off", "source": "plate"}
     if has_section:
         aut = plate["autonomy"]
         enabled = aut.get("enabled") is True
@@ -126,6 +150,11 @@ class AutoMergeWorkflowTests(unittest.TestCase):
         self.assertIn("auto-merge-enable:", workflow)
         self.assertRegex(workflow, r"auto-merge-enable:[\s\S]*contents: write")
 
+    def test_human_label_sender_excludes_triage(self):
+        script = extract_check_script(read_workflow())
+        self.assertIn("['admin', 'write', 'maintain']", script)
+        self.assertNotIn("'triage'", script)
+
     def test_marker_not_shipped_in_repo_or_inventory(self):
         for rel in (
             LEGACY_MARKER,
@@ -148,10 +177,44 @@ class AutoMergeWorkflowTests(unittest.TestCase):
             )
         )
 
-    def test_plate_present_invalid_blocks_legacy_marker(self):
+    def test_plate_unreadable_blocks_legacy_marker(self):
         self.assertFalse(
             evaluate_pr(
                 plate=None,
+                has_legacy_marker=True,
+                plate_file_present=True,
+                risk_labels=["risk:low"],
+                need_labels=[],
+                changed_files=["src/foo.py"],
+            )
+        )
+
+    def test_plate_without_autonomy_section_uses_legacy_marker(self):
+        self.assertTrue(
+            evaluate_pr(
+                plate={"version": "1.3"},
+                has_legacy_marker=True,
+                plate_file_present=True,
+                risk_labels=["risk:low"],
+                need_labels=[],
+                changed_files=["src/foo.py"],
+            )
+        )
+        self.assertFalse(
+            evaluate_pr(
+                plate={"version": "1.3"},
+                has_legacy_marker=False,
+                plate_file_present=True,
+                risk_labels=["risk:low"],
+                need_labels=[],
+                changed_files=["src/foo.py"],
+            )
+        )
+
+    def test_plate_invalid_autonomy_type_blocks_legacy(self):
+        self.assertFalse(
+            evaluate_pr(
+                plate={"autonomy": []},
                 has_legacy_marker=True,
                 plate_file_present=True,
                 risk_labels=["risk:low"],
@@ -210,6 +273,10 @@ class AutoMergeWorkflowTests(unittest.TestCase):
             ".github/workflows/ci.yml",
             "README.md",
             ".plate",
+            "src/plate_core/template_payload/AGENTS.md",
+            "src/plate_core/template_payload/SECURITY.md",
+            "src/plate_core/template_payload/.github/CODEOWNERS",
+            "src/plate_core/template_payload/.github/workflows/auto-merge.yml",
         ):
             with self.subTest(path=path):
                 self.assertFalse(
@@ -240,6 +307,7 @@ class AutoMergeWorkflowTests(unittest.TestCase):
         self.assertIn("hasAutonomySection", script)
         self.assertRegex(script, r"aut\.enabled === true")
         self.assertIn("pathBlocked", script)
+        self.assertIn("template_payload/.github/workflows/", script)
 
 
 class AutoMergeNativeIntegrationUpdate(unittest.TestCase):

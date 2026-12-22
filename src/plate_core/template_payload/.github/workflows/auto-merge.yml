@@ -35,8 +35,14 @@ jobs:
               '.github/CODEOWNERS',
               'README.md',
               '.plate',
+              'src/plate_core/template_payload/AGENTS.md',
+              'src/plate_core/template_payload/SECURITY.md',
+              'src/plate_core/template_payload/.github/CODEOWNERS',
             ]);
-            const DENY_PREFIXES = ['.github/workflows/'];
+            const DENY_PREFIXES = [
+              '.github/workflows/',
+              'src/plate_core/template_payload/.github/workflows/',
+            ];
             const BLOCKED_NEED_LABELS = new Set(['need:human-review', 'need:security-review']);
 
             function pathBlocked(filename) {
@@ -81,6 +87,9 @@ jobs:
                   if (Object.keys(autonomy).length) {
                     return { autonomy };
                   }
+                  if (/^\s*version\s*:/m.test(String(raw))) {
+                    return {};
+                  }
                 } catch (yamlErr) {
                   /* fall through */
                 }
@@ -89,19 +98,31 @@ jobs:
             }
 
             function resolveAutonomy(plate, hasLegacyMarker, plateFilePresent) {
+              if (plateFilePresent && plate === null) {
+                return {
+                  active: false,
+                  tolerance: 'off',
+                  source: 'plate',
+                  reason: '`.plate` unreadable or invalid',
+                };
+              }
+              if (
+                plate &&
+                plate.autonomy !== undefined &&
+                (typeof plate.autonomy !== 'object' || Array.isArray(plate.autonomy))
+              ) {
+                return {
+                  active: false,
+                  tolerance: 'off',
+                  source: 'plate',
+                  reason: 'invalid autonomy section type in `.plate`',
+                };
+              }
               const hasAutonomySection =
                 plate &&
                 plate.autonomy &&
                 typeof plate.autonomy === 'object' &&
                 !Array.isArray(plate.autonomy);
-              if (plateFilePresent && !hasAutonomySection) {
-                return {
-                  active: false,
-                  tolerance: 'off',
-                  source: 'plate',
-                  reason: '`.plate` present but autonomy section missing or invalid',
-                };
-              }
               if (hasAutonomySection) {
                 const aut = plate.autonomy;
                 const enabled = aut.enabled === true;
@@ -197,9 +218,9 @@ jobs:
                   username: sender.login,
                 });
                 const level = perm.data.permission;
-                if (!['admin', 'write', 'maintain', 'triage'].includes(level)) {
+                if (!['admin', 'write', 'maintain'].includes(level)) {
                   warnings.push(
-                    `Blocking auto-merge: label applied by ${sender.login} without write/maintain access (${level}).`
+                    `Blocking auto-merge: label applied by ${sender.login} without write access (${level}).`
                   );
                 } else {
                   core.info(`Label applied by collaborator ${sender.login} (${level}).`);
