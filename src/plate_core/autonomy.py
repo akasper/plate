@@ -281,8 +281,27 @@ def _budget_spend_path(base_dir: Path | None = None) -> Path:
     return (base_dir or BUDGET_DIR) / BUDGET_SPEND_FILE
 
 
+def _maybe_recover_valid_budget_spend(*, base_dir: Path | None = None) -> bool:
+    """Clear in-process refusal when spend on disk is absent or a valid JSON object."""
+    from .state_store import load_strict
+
+    path = _budget_spend_path(base_dir)
+    if not save_refused(path):
+        return True
+    if not path.is_file():
+        return clear_save_refusal(path)
+    try:
+        data = load_strict(path)
+    except CorruptStateError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    return clear_save_refusal(path)
+
+
 def budget_spend_is_corrupt(*, base_dir: Path | None = None) -> bool:
     """True when durable spend is marked corrupt and must not be read or written (#1476)."""
+    _maybe_recover_valid_budget_spend(base_dir=base_dir)
     return save_refused(_budget_spend_path(base_dir))
 
 
@@ -885,6 +904,11 @@ class AutonomyEngine:
         self._spend_sync_baseline_cycle = int(self._spent_this_cycle)
         self._spend_sync_baseline_usd = float(self._spent_usd_today)
 
+    def _zero_spend_sync_baselines(self) -> None:
+        self._spend_sync_baseline_today = 0
+        self._spend_sync_baseline_cycle = 0
+        self._spend_sync_baseline_usd = 0.0
+
     def _ensure_spend_path_synced(self) -> None:
         """Reload when ``budget_base_dir`` changes after construction (tests / MCP)."""
         path_key = str(_budget_spend_path(self.budget_base_dir).resolve())
@@ -967,7 +991,11 @@ class AutonomyEngine:
                     "throttled_actions": int(self.throttled_actions),
                 },
             ) as data:
+                stored_day = str(data.get("date") or data.get("day") or "")
+                day_rolled = bool(stored_day) and stored_day != today
                 _ensure_spend_utc_day(data, today)
+                if day_rolled:
+                    self._zero_spend_sync_baselines()
                 try:
                     disk_today = int(data.get("spent_today") or 0)
                 except (TypeError, ValueError):
@@ -987,9 +1015,9 @@ class AutonomyEngine:
                 delta_usd = float(self._spent_usd_today) - float(
                     self._spend_sync_baseline_usd
                 )
-                data["spent_today"] = disk_today + delta_today
-                data["spent_this_cycle"] = disk_cycle + delta_cycle
-                data["spent_usd_today"] = round(disk_usd + delta_usd, 6)
+                data["spent_today"] = max(0, disk_today + delta_today)
+                data["spent_this_cycle"] = max(0, disk_cycle + delta_cycle)
+                data["spent_usd_today"] = round(max(0.0, disk_usd + delta_usd), 6)
                 data["throttled_actions"] = int(self.throttled_actions)
                 data["updated_at"] = datetime.now(timezone.utc).isoformat()
                 committed = dict(data)
@@ -1585,6 +1613,7 @@ class AutonomyEngine:
             self._spent_today = 0
             self._spent_usd_today = 0.0
             self._last_reset = today
+            self._zero_spend_sync_baselines()
             if commit:
                 self._persist_spend()
 
@@ -2175,12 +2204,15 @@ def get_budget_snapshot(
     enabled = bool(auto.get("enabled", False)) and risk != "off"
 
     usd_rate = usd_per_1k_tokens(auto)
-    spend_corrupt = False
-    try:
-        spend = load_budget_spend(base_dir=base_dir) or {}
-    except CorruptStateError:
-        spend_corrupt = True
-        spend = {}
+    _maybe_recover_valid_budget_spend(base_dir=base_dir)
+    spend_corrupt = budget_spend_is_corrupt(base_dir=base_dir)
+    spend: dict[str, Any] = {}
+    if not spend_corrupt:
+        try:
+            spend = load_budget_spend(base_dir=base_dir) or {}
+        except CorruptStateError:
+            spend_corrupt = True
+            spend = {}
     today = datetime.now(timezone.utc).date().isoformat()
     # Match AutonomyEngine._load_durable_spend + record_budget_spend: ignore prior UTC day.
     stored_day = str(spend.get("date") or spend.get("day") or "")

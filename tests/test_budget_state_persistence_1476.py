@@ -309,6 +309,87 @@ class BudgetPersistence1476Tests(unittest.TestCase):
             spend = load_budget_spend(base_dir=bdir)
             self.assertEqual(int(spend.get("spent_today") or 0), 25)
 
+    def test_utc_day_rollover_does_not_write_negative_spend(self):
+        from datetime import timedelta
+
+        with TemporaryDirectory() as tmp:
+            bdir = Path(tmp) / "budget"
+            path = bdir / "spend.json"
+            path.parent.mkdir(parents=True)
+            yday = __import__("datetime").datetime.now(
+                __import__("datetime").timezone.utc
+            ).date() - timedelta(days=1)
+            yesterday = yday.isoformat()
+            path.write_text(
+                json.dumps(
+                    {
+                        "date": yesterday,
+                        "spent_today": 1000,
+                        "spent_this_cycle": 1000,
+                        "spent_usd_today": 0.002,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            engine = AutonomyEngine(repo=None, hydrate_durable_spend=False)
+            engine.budget_base_dir = bdir
+            engine._spend_hydrated_path = str(path.resolve())
+            engine._last_reset = yday
+            engine._spent_today = 1000
+            engine._spent_this_cycle = 1000
+            engine._spent_usd_today = 0.002
+            engine._spend_sync_baseline_today = 1000
+            engine._spend_sync_baseline_cycle = 1000
+            engine._spend_sync_baseline_usd = 0.002
+            engine.risk_tolerance = "medium"
+            engine.enabled = True
+            daily_cap = 50000
+            engine.autonomy_config = {
+                "token_budget": {
+                    "daily": daily_cap,
+                    "per_cycle": 8000,
+                    "action": "warn",
+                }
+            }
+            dec = engine.enforce_budget(50, "probe", commit=True)
+            self.assertEqual(dec.value, "proceed")
+            spend = load_budget_spend(base_dir=bdir)
+            self.assertEqual(int(spend.get("spent_today") or 0), 50)
+            self.assertGreaterEqual(float(spend.get("spent_usd_today") or 0), 0.0)
+            snap = get_budget_snapshot(base_dir=bdir)
+            self.assertEqual(snap.get("remaining_tokens"), daily_cap - 50)
+
+    def test_get_budget_snapshot_sees_repaired_spend_without_write(self):
+        with TemporaryDirectory() as tmp:
+            bdir = Path(tmp) / "budget"
+            path = bdir / "spend.json"
+            path.parent.mkdir(parents=True)
+            path.write_text('{"spent_today": 1', encoding="utf-8")
+            with self.assertRaises(CorruptStateError):
+                load_budget_spend(base_dir=bdir)
+            self.assertTrue(budget_spend_is_corrupt(base_dir=bdir))
+            snap_bad = get_budget_snapshot(base_dir=bdir)
+            self.assertTrue(snap_bad.get("corrupt_spend"))
+            today = __import__("datetime").datetime.now(
+                __import__("datetime").timezone.utc
+            ).date().isoformat()
+            path.write_text(
+                json.dumps(
+                    {
+                        "date": today,
+                        "spent_today": 12,
+                        "spent_this_cycle": 0,
+                        "spent_usd_today": 0.0,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            snap_ok = get_budget_snapshot(base_dir=bdir)
+            self.assertFalse(snap_ok.get("corrupt_spend"))
+            self.assertEqual(int(snap_ok.get("spent_today") or 0), 12)
+
     def test_archive_corrupt_sidecar_respects_opt_out(self):
         with TemporaryDirectory() as tmp:
             bdir = Path(tmp) / "budget"
