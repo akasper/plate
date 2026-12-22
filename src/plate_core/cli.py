@@ -386,9 +386,51 @@ def cmd_health(args: argparse.Namespace) -> int:
         )
         if report.self_migrate_next_command:
             print(f"Self-migrate next: {report.self_migrate_next_command}")
+    if report.workflow_runs_on_ok is not None:
+        count = len(report.workflow_runs_on_findings or [])
+        print(
+            f"Workflow runs-on (#1587): ok={report.workflow_runs_on_ok} findings={count}"
+        )
+        for line in report.workflow_runs_on_findings or []:
+            print(f"  - {line}")
+        if not report.workflow_runs_on_ok:
+            print("Fix: gh plate validate --json; gh plate self-migrate --apply-runs-on --json")
     if report.plate_config_layout_error:
         return 1
     return 0 if report.status != "fail" else 1
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    """Local workflow runs-on fork-guard audit (#1587)."""
+    from .workflow_runs_on_audit import summarize_workflow_runs_on_audit
+
+    report = summarize_workflow_runs_on_audit(getattr(args, "repo_root", ".") or ".")
+    if args.json:
+        print(json.dumps(report))
+        return 0 if report.get("ok") else 1
+    if report.get("ok"):
+        adv = report.get("advisory_count") or 0
+        if adv:
+            print(f"Workflow runs-on: OK (blocking=0, advisory={adv})")
+            for line in report.get("formatted_advisory") or []:
+                print(f"  {line}")
+        else:
+            print("Workflow runs-on: OK (fork guard + plate-select-runs-on action)")
+        return 0
+    print(
+        f"Workflow runs-on: blocking={report.get('blocking_count')} "
+        f"advisory={report.get('advisory_count', 0)}"
+    )
+    for line in report.get("formatted") or []:
+        print(f"  {line}")
+    stale = report.get("findings")
+    if stale and any(f.get("kind") == "stale_plate_select_runs_on" for f in stale):
+        print(
+            "Stale action: regenerate via gh plate import-payload (conservative) "
+            "or scripts/build_workflow_runs_on.py"
+        )
+    print(f"Next: {report.get('next_command')}")
+    return 1
 
 
 def cmd_ci_audit(args: argparse.Namespace) -> int:
@@ -799,6 +841,32 @@ def cmd_self_migrate(args: argparse.Namespace) -> int:
         plan_self_migrate_pr,
         verify_self_migrate,
     )
+
+    if bool(getattr(args, "apply_runs_on", False)):
+        from .workflow_runs_on_audit import plan_runs_on_guard_rewrites
+
+        report = plan_runs_on_guard_rewrites(
+            getattr(args, "repo_root", ".") or ".",
+            apply=True,
+        )
+        if args.json:
+            print(json.dumps(report))
+            return 0 if report.get("ok") else 1
+        print(f"Mode: {report.get('mode')} rewrites={report.get('rewrite_count')} written={report.get('files_written')}")
+        for row in report.get("rewrites") or []:
+            print(f"  - {row.get('path')}:{row.get('line')}")
+        for row in report.get("skipped_manual") or []:
+            print(f"  - skip {row.get('path')}:{row.get('line')} ({row.get('reason')})")
+        if report.get("stale_plate_select_action"):
+            print(
+                "Stale plate-select-runs-on action.yml still differs from payload "
+                "(import-payload or build_workflow_runs_on.py)"
+            )
+        if report.get("errors"):
+            for err in report["errors"]:
+                print(f"Error: {err}")
+        print(report.get("note"))
+        return 0 if report.get("ok") else 1
 
     if bool(getattr(args, "verify", False)):
         report = verify_self_migrate(
@@ -4372,10 +4440,18 @@ def cmd_release_finalize(args: argparse.Namespace) -> int:
     perform_guarded_hard_reset, ensure_next_release_issue) for reuse by workflow automation in sibling slices.
     See docs/design/release-ceremony-refinement.md, AGENTS.md, and #591/#592.
     """
-    version = getattr(args, "version", None) or "vX.Y.Z"
-    dry_run = getattr(args, "dry_run", False)
-    apply = getattr(args, "apply", False)
+    version = getattr(args, "version", None)
+    if not version:
+        print("Error: version is required (e.g. v0.13.0).", file=sys.stderr)
+        return 1
+    dry_run = bool(getattr(args, "dry_run", False))
+    apply = bool(getattr(args, "apply", False))
     force_hard_reset = getattr(args, "force_hard_reset", False)
+    if dry_run and apply:
+        print("Error: --dry-run and --apply are mutually exclusive.", file=sys.stderr)
+        return 1
+    side_effects = apply and not dry_run
+    bare_version = version.lstrip("v")
     raw_releases = getattr(args, "releases_dir", None)
     releases_dir = Path(raw_releases) if raw_releases else Path(".agentic/releases")
     print(f"Running release finalize for {version} (dry_run={dry_run}, apply={apply})...")
@@ -4383,16 +4459,26 @@ def cmd_release_finalize(args: argparse.Namespace) -> int:
 
     # Basic validation + release.json load (reuse existing machinery)
     try:
-        from plate_core.release import validate_release_workspace, _load_release
+        from plate_core.release import validate_release_workspace, _load_release, resolve_releases_dir
         report = validate_release_workspace(Path("."), releases_dir=releases_dir)
         if report.errors:
             print("Validation errors:", report.errors)
-            if not dry_run:
-                return 1
-        release_data = _load_release(releases_dir, version.lstrip("v")) or {}
+            return 1
+        if report.release_version and report.release_version != bare_version:
+            print(
+                f"Error: requested version {bare_version!r} does not match workspace "
+                f"{report.release_version!r}.",
+                file=sys.stderr,
+            )
+            return 1
+        releases_dir = resolve_releases_dir(Path(report.repo_root), releases_dir)
+        release_data = _load_release(releases_dir, bare_version) or {}
+        if not release_data:
+            print(f"Error: no release artifact for v{bare_version}.", file=sys.stderr)
+            return 1
     except Exception as e:
-        print(f"Could not load release artifacts: {e}")
-        release_data = {}
+        print(f"Could not load release artifacts: {e}", file=sys.stderr)
+        return 1
 
     print("Finalize steps (executed where applicable):")
     print("  1. Tag verified/created by release.yml on merge (see validate_release_workspace).")
@@ -4415,17 +4501,18 @@ def cmd_release_finalize(args: argparse.Namespace) -> int:
         set_next_release_release_window_open,
     )
 
+    mutate = not side_effects
     create_info = create_github_release(
         version=version,
         releases_dir=releases_dir,
-        dry_run=dry_run,
+        dry_run=mutate,
     )
     print(f"\nGitHub Release: {create_info}")
 
     ff_info = fast_forward_release_branches(
         version,
-        dry_run=dry_run,
-        apply=apply and not force_hard_reset,
+        dry_run=mutate,
+        apply=side_effects and not force_hard_reset,
     )
     print(f"Release branch fast-forward: {ff_info}")
 
@@ -4434,17 +4521,36 @@ def cmd_release_finalize(args: argparse.Namespace) -> int:
         reset_info = perform_guarded_hard_reset(
             version=version,
             releases_dir=releases_dir,
-            dry_run=dry_run,
-            apply=apply,
+            dry_run=mutate,
+            apply=side_effects,
         )
         print(f"Admin hard reset: {reset_info}")
 
-    # Close merge-freeze window on the standing Next Release that was open during cut,
+    cut_cycle_issue = release_data.get("cut_cycle_next_release_issue")
+    extra_issue_numbers: list[int] = []
+    if isinstance(cut_cycle_issue, int):
+        extra_issue_numbers.append(cut_cycle_issue)
+    elif isinstance(cut_cycle_issue, str) and cut_cycle_issue.isdigit():
+        extra_issue_numbers.append(int(cut_cycle_issue))
+
+    # Close merge-freeze window on the cut-cycle and standing Next Release issues
     # before ensuring a fresh standing issue (new issue must not inherit release-window:open).
-    rw_close = set_next_release_release_window_open(want_open=False, dry_run=dry_run)
+    rw_close = set_next_release_release_window_open(
+        want_open=False,
+        dry_run=mutate,
+        extra_issue_numbers=extra_issue_numbers or None,
+    )
     print(f"Next Release release-window label: {rw_close}")
 
-    next_info = ensure_next_release_issue()
+    predecessor_issue: int | None = None
+    if isinstance(cut_cycle_issue, int):
+        predecessor_issue = cut_cycle_issue
+    elif isinstance(cut_cycle_issue, str) and cut_cycle_issue.isdigit():
+        predecessor_issue = int(cut_cycle_issue)
+    next_info = ensure_next_release_issue(
+        dry_run=mutate,
+        predecessor_issue_number=predecessor_issue,
+    )
     print(f"Next Release issue: {next_info}")
 
     gh_plate_plan = plan_gh_plate_sync(version)
@@ -4455,6 +4561,10 @@ def cmd_release_finalize(args: argparse.Namespace) -> int:
         print("[DRY RUN] No side effects executed (create/fast-forward simulated above).")
         if release_data:
             print("Release data preview keys:", list(release_data.keys())[:5])
+        return 0
+
+    if not side_effects:
+        print("\nNo --apply: plan only; no GitHub or git mutations were performed.")
         return 0
 
     if apply and not force_hard_reset and not ff_info.get("ok", True):
@@ -4994,6 +5104,18 @@ def build_parser() -> argparse.ArgumentParser:
     health.add_argument("--json", action="store_true", help="Output JSON")
     health.set_defaults(func=cmd_health)
 
+    validate = sub.add_parser(
+        "validate",
+        help="Validate local workflow runs-on fork guards and plate-select-runs-on (#1587)",
+    )
+    validate.add_argument(
+        "--repo-root",
+        default=".",
+        help="Repository root to scan (default: current directory)",
+    )
+    validate.add_argument("--json", action="store_true", help="Output JSON")
+    validate.set_defaults(func=cmd_validate)
+
     ci = sub.add_parser("ci", help="GitHub Actions CI analysis")
     ci_sub = ci.add_subparsers(dest="ci_command", required=True)
     ci_audit = ci_sub.add_parser(
@@ -5270,6 +5392,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--verify",
         action="store_true",
         help="Offline post-migrate verify: drift + adoption + .plate (#965); no writes",
+    )
+    self_mig.add_argument(
+        "--apply-runs-on",
+        action="store_true",
+        dest="apply_runs_on",
+        help="Rewrite bare runs-on lines to LINUX_RUNS_ON_VAR_EXPRESSION (#1587)",
     )
     self_mig.add_argument("--json", action="store_true", help="Output JSON")
     self_mig.set_defaults(func=cmd_self_migrate)
@@ -6477,7 +6605,7 @@ def build_parser() -> argparse.ArgumentParser:
     rel_finalize.add_argument(
         "--apply",
         action="store_true",
-        help="Perform side effects including fast-forward of release branches to the tag (no force push). GitHub Release creation is attempted by default (idempotent via existence check).",
+        help="Perform GitHub/git side effects (gh release create, fast-forward branches, Next Release repair). Without --apply, finalize is plan-only.",
     )
     rel_finalize.add_argument(
         "--force-hard-reset",
