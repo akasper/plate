@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 
@@ -6,8 +7,10 @@ from plate_core.pr_gates_contract import (
     PLATE_PR_GATES_LABELS,
     PLATE_PR_GATES_LABELS_JSON,
     PR_GATE_STEP_CONTRACTS,
+    RELEASE_FRAGMENT_PATH_RE,
     find_stale_required_check_contexts,
     missing_recommended_check_contexts,
+    release_fragment_path_js_expression,
     validate_feature_fragment_gate_on_all_admitted_pr_events,
     validate_merged_pr_gates_workflow,
     validate_pr_gates_multi_label_event_safety,
@@ -15,6 +18,71 @@ from plate_core.pr_gates_contract import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+ENFORCING_TEMPLATE_GATES = (
+    ("Gate — main source", "Main source", "pr_main_source_gate"),
+    ("Gate — release window", "Release window", "pr_release_window_gate"),
+    ("Gate — reviewer model", "Reviewer model", "pr_reviewer_model_gate"),
+)
+
+
+def _extract_step_run_block(workflow: str, step_name: str) -> str:
+    pattern = re.compile(
+        rf"- name: {re.escape(step_name)}\n.*?\n        run: \|\n(.*?)(?=\n      - name: |\n  [a-z])",
+        re.DOTALL,
+    )
+    match = pattern.search(workflow)
+    if match is None:
+        raise AssertionError(f"step not found: {step_name}")
+    return match.group(1)
+
+
+class PlatePrGatesRuntimeUnavailableTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        _, cls.payload_path = workflow_paths(REPO_ROOT)
+        cls.payload = cls.payload_path.read_text(encoding="utf-8")
+
+    def test_template_enforcing_gates_fail_closed_when_runtime_missing(self) -> None:
+        for step_name, title, _ in ENFORCING_TEMPLATE_GATES:
+            block = _extract_step_run_block(self.payload, step_name)
+            with self.subTest(gate=step_name):
+                self.assertIn(f"::error title={title}::", block)
+                self.assertIn("exit 1", block)
+                self.assertIn("vars.PLATE_GATES_RUNTIME_UNAVAILABLE", self.payload)
+
+    def test_template_enforcing_gates_opt_in_warn_downgrade(self) -> None:
+        for step_name, title, _ in ENFORCING_TEMPLATE_GATES:
+            block = _extract_step_run_block(self.payload, step_name)
+            with self.subTest(gate=step_name):
+                self.assertIn(
+                    '${PLATE_GATES_RUNTIME_UNAVAILABLE:-}" = "warn"',
+                    block,
+                )
+                self.assertIn(
+                    "gate downgraded by PLATE_GATES_RUNTIME_UNAVAILABLE=warn",
+                    block,
+                )
+                self.assertIn(f"::warning title={title} (warn-only)::", block)
+
+    def test_template_enforcing_gates_runtime_present_unchanged(self) -> None:
+        for step_name, _, mod in ENFORCING_TEMPLATE_GATES:
+            block = _extract_step_run_block(self.payload, step_name)
+            with self.subTest(gate=step_name):
+                self.assertIn('src/plate_core"', block)
+                self.assertIn(f"import plate_core.{mod}", block)
+                self.assertIn("plate-core==", block)
+
+    def test_mark_implemented_stays_warn_only_post_merge_side_effect(self) -> None:
+        self.assertIn(
+            "Post-merge side effect, not a merge gate", self.payload
+        )
+        idx = self.payload.index(
+            "Mark implemented + auto-close linked issues (integration merge)"
+        )
+        tail = self.payload[idx : idx + 1500]
+        self.assertIn("Integration merge (warn-only)", tail)
+        self.assertNotIn("::error title=Integration merge", tail)
 
 
 class PlatePrGatesWorkflowTests(unittest.TestCase):
@@ -141,6 +209,15 @@ class PlatePrGatesWorkflowTests(unittest.TestCase):
             "pull_request_review_comment",
             _step_if_requires_both_review_events(review_only.split("uses:")[0])[0],
         )
+
+    def test_feature_fragment_js_regex_is_generated_from_python(self):
+        repo_path, payload_path = workflow_paths(REPO_ROOT)
+        expected = release_fragment_path_js_expression()
+        for path in (repo_path, payload_path):
+            text = path.read_text(encoding="utf-8")
+            self.assertIn(expected, text, msg=f"{path}")
+        sample_ok = ".agentic/Releases/Unreleased/slug.JSON"
+        self.assertTrue(RELEASE_FRAGMENT_PATH_RE.match(sample_ok))
 
     def test_build_plate_pr_gates_workflow_regenerates_without_diff(self):
         import importlib.util
