@@ -206,7 +206,6 @@ def apply_terminal_completion_via_update(
     action_kind: str | None = None,
 ) -> None:
     """Complete a run via paired update only from merge_eligible + active (uses RUN_STATUS_MACHINE)."""
-    del checkpoint_base_dir, action_kind  # reserved for fail-closed checkpoint scope checks
     st = str(run.get("status") or "active")
     cur = str(run.get("stage") or "")
     if st == "blocked":
@@ -226,9 +225,30 @@ def apply_terminal_completion_via_update(
             f"terminal completion via update requires stage merge_eligible, got {cur!r}"
         )
     if run_checkpoint_is_active(run):
-        raise InvalidStageTransition(
-            "pending human checkpoint blocks terminal completion via update"
+        cid = str(run.get("checkpoint_id") or "")
+        if not cid or not checkpoint_belongs_to_run(
+            run,
+            cid,
+            base_dir=checkpoint_base_dir,
+            action_kind=action_kind,
+        ):
+            raise InvalidStageTransition(
+                "checkpoint on run is not scoped to this run for terminal completion"
+            )
+        try:
+            from .checkpoint import checkpoint_approval_for_gate
+        except Exception as exc:
+            raise WorkLoopError(f"checkpoint module unavailable: {exc}") from exc
+        gate = checkpoint_approval_for_gate(
+            cid,
+            action_kind=action_kind,
+            base_dir=checkpoint_base_dir,
         )
+        if not gate.get("approved"):
+            reason = gate.get("reason") or "checkpoint not approved"
+            raise InvalidStageTransition(
+                f"pending human checkpoint blocks terminal completion via update: {reason}"
+            )
     advance_run_stage(run, stages, "done")
 
 

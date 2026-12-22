@@ -954,6 +954,36 @@ class TestTerminalCompletionViaUpdate(unittest.TestCase):
         self.assertFalse(bad["ok"])
         self.assertIn("blocked", bad["error"].lower())
 
+    def _bug_to_merge_eligible_with_approved_checkpoint(self, rid: str) -> None:
+        cp_base = self.base / "checkpoints"
+        for _ in range(20):
+            run = get_bug_loop(rid, base_dir=self.base) or {}
+            if str(run.get("stage") or "") == "merge_eligible":
+                return
+            if str(run.get("stage") or "") == "human_checkpoint":
+                cid = run.get("checkpoint_id")
+                decide_checkpoint(
+                    str(cid), "approve", decided_by="test", base_dir=cp_base
+                )
+            advance_bug_loop(rid, base_dir=self.base)
+        self.fail("bug loop did not reach merge_eligible via approved checkpoint")
+
+    def _feature_to_merge_eligible_with_approved_checkpoint(self, rid: str) -> None:
+        from plate_core.feature_loop import get_feature_loop
+
+        cp_base = self.base / "checkpoints"
+        for _ in range(28):
+            run = get_feature_loop(rid, base_dir=self.base) or {}
+            if str(run.get("stage") or "") == "merge_eligible":
+                return
+            if str(run.get("stage") or "") == "human_checkpoint":
+                cid = run.get("checkpoint_id")
+                decide_checkpoint(
+                    str(cid), "approve", decided_by="test", base_dir=cp_base
+                )
+            advance_feature_loop(rid, skip_media=True, base_dir=self.base)
+        self.fail("feature loop did not reach merge_eligible via approved checkpoint")
+
     def test_rejects_human_checkpoint_and_pending_checkpoint(self):
         r = start_bug_loop(
             bug_number=503,
@@ -970,14 +1000,47 @@ class TestTerminalCompletionViaUpdate(unittest.TestCase):
         self.assertEqual(out["to_stage"], "human_checkpoint")
         bad = update_bug_loop(rid, stage="done", status="done", base_dir=self.base)
         self.assertFalse(bad["ok"])
-        self._bug_to_merge_eligible(rid)
+        cid = out.get("checkpoint_id") or out["run"]["checkpoint_id"]
         data = bug_loop_mod._load(self.base)
-        data["runs"][0]["checkpoint_id"] = "cp-test-pending"
         data["runs"][0]["stage"] = "merge_eligible"
         bug_loop_mod._save(data, self.base)
         bad2 = update_bug_loop(rid, stage="done", status="done", base_dir=self.base)
         self.assertFalse(bad2["ok"])
         self.assertIn("checkpoint", bad2["error"].lower())
+        self.assertTrue(str(cid).startswith("cp-"))
+
+    def test_terminal_update_after_approved_checkpoint_bug_and_feature(self):
+        rb = start_bug_loop(
+            bug_number=520,
+            bug_title="approved-term",
+            risk="high",
+            labels=["Bug", "need:human-review"],
+            pr_number=11,
+            use_live_budget=False,
+            base_dir=self.base,
+            record_ledger=False,
+        )
+        brid = rb["run"]["id"]
+        self._bug_to_merge_eligible_with_approved_checkpoint(brid)
+        bout = update_bug_loop(brid, stage="done", status="done", base_dir=self.base)
+        self.assertTrue(bout["ok"], bout)
+        self.assertEqual(bout["run"]["stage"], "done")
+        rf = start_feature_loop(
+            feature_number=521,
+            feature_title="approved-term-f",
+            risk="high",
+            labels=["Feature", "need:human-review"],
+            pr_number=12,
+            needs_media_approval=False,
+            use_live_budget=False,
+            base_dir=self.base,
+            record_ledger=False,
+        )
+        frid = rf["run"]["id"]
+        self._feature_to_merge_eligible_with_approved_checkpoint(frid)
+        fout = update_feature_loop(frid, stage="done", status="done", base_dir=self.base)
+        self.assertTrue(fout["ok"], fout)
+        self.assertEqual(fout["run"]["stage"], "done")
 
     def test_merge_eligible_completion_preserves_companion_fields_bug(self):
         r = start_bug_loop(
@@ -1019,11 +1082,17 @@ class TestTerminalCompletionViaUpdate(unittest.TestCase):
         self._bug_to_merge_eligible(rid)
         first = update_bug_loop(rid, stage="done", status="done", base_dir=self.base)
         self.assertTrue(first["ok"])
-        again = update_bug_loop(
-            rid, stage="done", status="done", note="repeat-ok", base_dir=self.base
-        )
+        again = update_bug_loop(rid, stage="done", status="done", base_dir=self.base)
         self.assertTrue(again["ok"])
-        self.assertIn("repeat-ok", again["run"]["notes"])
+        with_companion = update_bug_loop(
+            rid,
+            stage="done",
+            status="done",
+            note="must-not-mutate",
+            base_dir=self.base,
+        )
+        self.assertFalse(with_companion["ok"])
+        self.assertIn("terminal", with_companion["error"].lower())
         r2 = start_bug_loop(
             bug_number=506,
             bug_title="cancelled",

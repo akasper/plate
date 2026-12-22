@@ -625,7 +625,11 @@ def _update_bug_loop_in_store(
     )
     terminal_pair = is_terminal_mark_update(stage, status)
     already_done = terminal_completion_already_applied(found)
-    if mutating and not (terminal_pair and already_done):
+    companion_fields = any(
+        [pr_number is not None, branch is not None, note]
+    )
+    pure_terminal_repeat = terminal_pair and already_done and not companion_fields
+    if mutating and not pure_terminal_repeat:
         try:
             assert_run_mutable(found)
         except TerminalRun as exc:
