@@ -190,10 +190,46 @@ def is_terminal_mark_update(stage: str | None, status: str | None) -> bool:
     return str(stage or "") == "done" and str(status or "") == "done"
 
 
-def apply_terminal_mark_to_run(run: dict[str, Any]) -> None:
-    """Mark run terminal (stage and status ``done``) without advancing the pipeline."""
-    run["stage"] = "done"
-    run["status"] = "done"
+def terminal_completion_already_applied(run: dict[str, Any]) -> bool:
+    """True when the run is already in the paired terminal completion state."""
+    return (
+        str(run.get("stage") or "") == "done"
+        and str(run.get("status") or "") == "done"
+    )
+
+
+def apply_terminal_completion_via_update(
+    run: dict[str, Any],
+    stages: tuple[StageDef, ...],
+    *,
+    checkpoint_base_dir: Path | None = None,
+    action_kind: str | None = None,
+) -> None:
+    """Complete a run via paired update only from merge_eligible + active (uses RUN_STATUS_MACHINE)."""
+    del checkpoint_base_dir, action_kind  # reserved for fail-closed checkpoint scope checks
+    st = str(run.get("status") or "active")
+    cur = str(run.get("stage") or "")
+    if st == "blocked":
+        raise WorkLoopError(
+            "cannot mark run done via update while status is blocked; unblock first"
+        )
+    if st != "active":
+        raise WorkLoopError(
+            f"terminal completion via update requires status active, got {st!r}"
+        )
+    if cur == "human_checkpoint":
+        raise InvalidStageTransition(
+            "cannot mark run done via update from human_checkpoint; complete checkpoint first"
+        )
+    if cur != "merge_eligible":
+        raise InvalidStageTransition(
+            f"terminal completion via update requires stage merge_eligible, got {cur!r}"
+        )
+    if run_checkpoint_is_active(run):
+        raise InvalidStageTransition(
+            "pending human checkpoint blocks terminal completion via update"
+        )
+    advance_run_stage(run, stages, "done")
 
 
 def validate_update_stage(

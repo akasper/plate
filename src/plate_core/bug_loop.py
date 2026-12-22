@@ -30,8 +30,9 @@ from .work_loop_engine import (
     advance_run_stage,
     apply_cancel_run,
     apply_rewind_checkpoint_invalidation,
-    apply_terminal_mark_to_run,
+    apply_terminal_completion_via_update,
     is_terminal_mark_update,
+    terminal_completion_already_applied,
     assert_run_active_for_advance,
     assert_run_mutable,
     budget_still_blocks_run,
@@ -622,19 +623,29 @@ def _update_bug_loop_in_store(
             note,
         ]
     )
-    if mutating:
+    terminal_pair = is_terminal_mark_update(stage, status)
+    already_done = terminal_completion_already_applied(found)
+    if mutating and not (terminal_pair and already_done):
         try:
             assert_run_mutable(found)
         except TerminalRun as exc:
             return {"ok": False, "error": str(exc), "run": found}
-    if is_terminal_mark_update(stage, status):
-        if str(found.get("stage") or "") != "done" or str(found.get("status") or "") != "done":
-            apply_terminal_mark_to_run(found)
+    if terminal_pair:
+        if not already_done:
+            try:
+                apply_terminal_completion_via_update(
+                    found,
+                    BUG_STAGES,
+                    checkpoint_base_dir=_checkpoint_base(base_dir),
+                    action_kind="bug_loop_merge",
+                )
+            except WorkLoopError as exc:
+                return {"ok": False, "error": str(exc), "run": found}
             found.setdefault("history", []).append(
-                {"ts": _now(), "stage": "done", "event": "terminal_mark"}
+                {"ts": _now(), "stage": "done", "event": "terminal_complete"}
             )
-        found["updated_at"] = _now()
-        return {"ok": True, "run": found, "packet": stage_packet(found)}
+        stage = None
+        status = None
     if stage:
         cur = str(found.get("stage") or "plan")
         try:

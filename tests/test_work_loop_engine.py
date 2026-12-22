@@ -895,6 +895,235 @@ class TestStoreLocking(unittest.TestCase):
         self.assertTrue(got.get("store_corrupt"))
 
 
+class TestTerminalCompletionViaUpdate(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.base = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _bug_to_merge_eligible(self, rid: str) -> None:
+        for _ in range(20):
+            run = get_bug_loop(rid, base_dir=self.base) or {}
+            if str(run.get("stage") or "") == "merge_eligible":
+                return
+            advance_bug_loop(rid, force_skip_checkpoint=True, base_dir=self.base)
+        self.fail("bug loop did not reach merge_eligible")
+
+    def _feature_to_merge_eligible(self, rid: str) -> None:
+        from plate_core.feature_loop import get_feature_loop
+
+        for _ in range(24):
+            row = get_feature_loop(rid, base_dir=self.base) or {}
+            if str(row.get("stage") or "") == "merge_eligible":
+                return
+            advance_feature_loop(
+                rid, force_skip_checkpoint=True, skip_media=True, base_dir=self.base
+            )
+        self.fail("feature loop did not reach merge_eligible")
+
+    def test_rejects_single_field_stage_or_status_done(self):
+        r = start_bug_loop(
+            bug_number=501,
+            bug_title="single",
+            risk="low",
+            use_live_budget=False,
+            base_dir=self.base,
+            record_ledger=False,
+        )
+        rid = r["run"]["id"]
+        only_stage = update_bug_loop(rid, stage="done", base_dir=self.base)
+        self.assertFalse(only_stage["ok"])
+        only_status = update_bug_loop(rid, status="done", base_dir=self.base)
+        self.assertFalse(only_status["ok"])
+
+    def test_rejects_blocked_to_done(self):
+        r = start_bug_loop(
+            bug_number=502,
+            bug_title="blocked",
+            size="large",
+            budget_remaining=10,
+            use_live_budget=False,
+            base_dir=self.base,
+            record_ledger=False,
+        )
+        rid = r["run"]["id"]
+        self.assertEqual(r["run"]["status"], "blocked")
+        bad = update_bug_loop(rid, stage="done", status="done", base_dir=self.base)
+        self.assertFalse(bad["ok"])
+        self.assertIn("blocked", bad["error"].lower())
+
+    def test_rejects_human_checkpoint_and_pending_checkpoint(self):
+        r = start_bug_loop(
+            bug_number=503,
+            bug_title="hc",
+            risk="high",
+            labels=["Bug", "need:human-review"],
+            pr_number=9,
+            use_live_budget=False,
+            base_dir=self.base,
+            record_ledger=False,
+        )
+        rid = r["run"]["id"]
+        out = advance_bug_loop(rid, base_dir=self.base)
+        self.assertEqual(out["to_stage"], "human_checkpoint")
+        bad = update_bug_loop(rid, stage="done", status="done", base_dir=self.base)
+        self.assertFalse(bad["ok"])
+        self._bug_to_merge_eligible(rid)
+        data = bug_loop_mod._load(self.base)
+        data["runs"][0]["checkpoint_id"] = "cp-test-pending"
+        data["runs"][0]["stage"] = "merge_eligible"
+        bug_loop_mod._save(data, self.base)
+        bad2 = update_bug_loop(rid, stage="done", status="done", base_dir=self.base)
+        self.assertFalse(bad2["ok"])
+        self.assertIn("checkpoint", bad2["error"].lower())
+
+    def test_merge_eligible_completion_preserves_companion_fields_bug(self):
+        r = start_bug_loop(
+            bug_number=504,
+            bug_title="complete",
+            risk="low",
+            use_live_budget=False,
+            base_dir=self.base,
+            record_ledger=False,
+        )
+        rid = r["run"]["id"]
+        self._bug_to_merge_eligible(rid)
+        out = update_bug_loop(
+            rid,
+            stage="done",
+            status="done",
+            pr_number=88,
+            branch="feat/x",
+            note="shipped",
+            base_dir=self.base,
+        )
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["run"]["stage"], "done")
+        self.assertEqual(out["run"]["status"], "done")
+        self.assertEqual(out["run"]["pr_number"], 88)
+        self.assertEqual(out["run"]["branch"], "feat/x")
+        self.assertIn("shipped", out["run"]["notes"])
+
+    def test_terminal_repeat_done_idempotent_cancelled_rejects(self):
+        r = start_bug_loop(
+            bug_number=505,
+            bug_title="repeat",
+            risk="low",
+            use_live_budget=False,
+            base_dir=self.base,
+            record_ledger=False,
+        )
+        rid = r["run"]["id"]
+        self._bug_to_merge_eligible(rid)
+        first = update_bug_loop(rid, stage="done", status="done", base_dir=self.base)
+        self.assertTrue(first["ok"])
+        again = update_bug_loop(
+            rid, stage="done", status="done", note="repeat-ok", base_dir=self.base
+        )
+        self.assertTrue(again["ok"])
+        self.assertIn("repeat-ok", again["run"]["notes"])
+        r2 = start_bug_loop(
+            bug_number=506,
+            bug_title="cancelled",
+            risk="low",
+            use_live_budget=False,
+            base_dir=self.base,
+            record_ledger=False,
+        )
+        rid2 = r2["run"]["id"]
+        cancel_bug_loop(rid2, base_dir=self.base)
+        bad = update_bug_loop(rid2, stage="done", status="done", base_dir=self.base)
+        self.assertFalse(bad["ok"])
+
+    def test_feature_loop_parity_and_mcp_update_rejection(self):
+        r = start_feature_loop(
+            feature_number=507,
+            feature_title="feat",
+            size="trivial",
+            risk="low",
+            needs_media_approval=False,
+            use_live_budget=False,
+            base_dir=self.base,
+            record_ledger=False,
+        )
+        rid = r["run"]["id"]
+        bad_plan = update_feature_loop(
+            rid, stage="done", status="done", base_dir=self.base
+        )
+        self.assertFalse(bad_plan["ok"])
+        self._feature_to_merge_eligible(rid)
+        out = update_feature_loop(
+            rid,
+            stage="done",
+            status="done",
+            pr_number=77,
+            note="feat-done",
+            cost_estimate_tokens=1234,
+            base_dir=self.base,
+        )
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["run"]["cost_estimate_tokens"], 1234)
+        self.assertIn("feat-done", out["run"]["notes"])
+
+    @patch("plate_core.mcp_server._write")
+    def test_mcp_update_rejects_bypass_to_done(self, mock_write):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            loop_dir = root / ".agentic" / "bug_loops"
+            loop_dir.mkdir(parents=True)
+            old = os.getcwd()
+            self.addCleanup(os.chdir, old)
+            os.chdir(root)
+            started = start_bug_loop(
+                bug_number=509,
+                bug_title="mcp",
+                risk="low",
+                use_live_budget=False,
+                record_ledger=False,
+            )
+            rid = started["run"]["id"]
+            _handle_tools_call(
+                9010,
+                {
+                    "name": "plate_bug_loop_update",
+                    "arguments": {"run_id": rid, "stage": "done", "status": "done"},
+                },
+            )
+            payload = json.loads(
+                mock_write.call_args[0][0]["result"]["content"][0]["text"]
+            )
+            self.assertFalse(payload["ok"])
+            rh = start_feature_loop(
+                feature_number=510,
+                feature_title="mcp-f",
+                size="trivial",
+                risk="high",
+                labels=["Feature", "need:human-review"],
+                pr_number=4,
+                needs_media_approval=False,
+                use_live_budget=False,
+                base_dir=loop_dir,
+                record_ledger=False,
+            )
+            frid = rh["run"]["id"]
+            hc = advance_feature_loop(frid, base_dir=loop_dir)
+            self.assertEqual(hc["to_stage"], "human_checkpoint")
+            mock_write.reset_mock()
+            _handle_tools_call(
+                9011,
+                {
+                    "name": "plate_feature_loop_update",
+                    "arguments": {"run_id": frid, "stage": "done", "status": "done"},
+                },
+            )
+            fpayload = json.loads(
+                mock_write.call_args[0][0]["result"]["content"][0]["text"]
+            )
+            self.assertFalse(fpayload["ok"])
+
+
 class TestSharedEngine(unittest.TestCase):
     def test_loop_wrappers_call_engine_next_stage(self):
         from plate_core import work_loop_engine
