@@ -185,6 +185,17 @@ def validate_update_status(status: str) -> None:
     validate_run_status(status)
 
 
+def is_terminal_mark_update(stage: str | None, status: str | None) -> bool:
+    """True when update requests the paired PM/integration terminal mark only."""
+    return str(stage or "") == "done" and str(status or "") == "done"
+
+
+def apply_terminal_mark_to_run(run: dict[str, Any]) -> None:
+    """Mark run terminal (stage and status ``done``) without advancing the pipeline."""
+    run["stage"] = "done"
+    run["status"] = "done"
+
+
 def validate_update_stage(
     current: str,
     new_stage: str,
