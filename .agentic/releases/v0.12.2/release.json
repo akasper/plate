@@ -1,0 +1,122 @@
+{
+  "version": "0.12.2",
+  "summary": "PLATE 0.12.2 -- 8 change(s): 1525-tag-release-merge-first-parent-diff, 1584-orchestrator-private-checkout, 1587-fork-guard-runs-on-audit, artifact-proposal-import-shadow, auto-merge-plate-eligibility-1471....",
+  "cut_at": "2026-12-23T00:50:40Z",
+  "fragment_count": 8,
+  "fragment_slugs": [
+    "1525-tag-release-merge-first-parent-diff",
+    "1584-orchestrator-private-checkout",
+    "1587-fork-guard-runs-on-audit",
+    "artifact-proposal-import-shadow",
+    "auto-merge-plate-eligibility-1471",
+    "bootstrap-dry-run-missing-repo-1592",
+    "budget-state-persistence-1476",
+    "hardening-yaml-fragment-gate-1576"
+  ],
+  "entries": [
+    {
+      "change_type": "fix",
+      "surface": "src/plate_core/template_payload/.github/workflows/release.yml",
+      "migration_impact": "Adopter repos that customized the tag-release-merge \"Resolve release artifact version\" step should port the same first-parent git diff pattern so merge-commit Release PRs tag correctly.",
+      "agent_notes": "Release PR merges to main are merge commits; artifact discovery must compare against the first parent. akasper/plate's own release workflow uses validate_release_workspace on disk and is unaffected.",
+      "migration_guidance": [
+        "1. Update `.github/workflows/release.yml` tag-release-merge to use `git diff --name-only \"${MERGE_SHA}^1\" \"${MERGE_SHA}\"` (with checkout `fetch-depth: 0`) when listing versioned `.agentic/releases/vX.Y.Z/release.json` files.",
+        "2. Remove the single-argument `git diff-tree --no-commit-id --name-only -r \"${MERGE_SHA}\"` form, which returns no paths for merge commits."
+      ],
+      "links": [
+        "#1525"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": ".github/workflows/plates-agentic-orchestrator.yml, src/plate_core/template_payload/.github/workflows/plates-agentic-orchestrator.yml",
+      "migration_impact": "Adopters on PLATE 0.12.1 or earlier that imported plates-agentic-orchestrator.yml should re-import or copy the updated workflow; without it, private repos can fail at the checkout step when job permissions omit contents.",
+      "agent_notes": "The orchestrator script is still a log-only placeholder (#1478 T5); do not re-add checkout until the job needs the workspace.",
+      "migration_guidance": [
+        "1. Run `gh plate import-payload` for `.github/workflows/plates-agentic-orchestrator.yml`, or copy the file from the upgraded plate-core payload.",
+        "2. Confirm the workflow has no `actions/checkout` step and job `permissions` includes only `contents: read` until the orchestrator performs real GitHub API work."
+      ],
+      "links": [
+        "#1584"
+      ]
+    },
+    {
+      "change_type": "bug",
+      "surface": "gh plate validate, gh plate health, gh plate self-migrate",
+      "migration_impact": "Adopters on pre-0.12.1 bare runs-on expressions should run gh plate validate, then gh plate self-migrate --apply-runs-on after review; refresh stale composite actions via import-payload.",
+      "agent_notes": "Skips fromJSON(needs.*.outputs.runs_on) probe outputs and plate-runs-on action inputs. Reporting-only for stale action.yml; import-payload remains the repair path.",
+      "migration_guidance": [
+        "Run gh plate validate --json after upgrading plate-core to 0.12.1+.",
+        "Review gh plate self-migrate --plan --json runs_on_rewrites; apply with gh plate self-migrate --apply-runs-on --json.",
+        "When validate reports a stale plate-select-runs-on action.yml, use gh plate import-payload --strategy conservative instead of hand-editing the action."
+      ],
+      "links": [
+        "#1587",
+        "#1214",
+        "#1489"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": "gh plate artifact CLI; MCP plate_artifact_list / plate_artifact_decide",
+      "migration_impact": "None. Upgrade plate-core to get working artifact list/decide commands.",
+      "agent_notes": "If an agent previously saw TypeError from plate_artifact_list or plate_artifact_decide, retry after upgrading; monitor tools are unchanged.",
+      "links": [
+        "#1497"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": ".github/workflows/auto-merge.yml",
+      "migration_impact": "Repositories with only `.github/AUTONOMOUS_MODE` and no `.plate` `autonomy` section keep low-tolerance legacy behavior with a workflow warning. When `.plate` includes `autonomy`, configure `enabled: true` and the desired `risk_tolerance`, then delete `.github/AUTONOMOUS_MODE`. Re-import or sync `auto-merge.yml` from plate_core template payload.",
+      "agent_notes": "Do not recreate `.github/AUTONOMOUS_MODE` during transition unless the repo truly has no `.plate` autonomy section yet. auto-merge remains opt-in via label + branch protection.",
+      "links": [
+        "#1471"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": "plate_core.bootstrap, plate_core.github_labels",
+      "migration_impact": "No downstream migration. Greenfield `gh plate bootstrap --repo owner/new --greenfield` dry-runs work before `gh repo create`.",
+      "agent_notes": "When bootstrapping a new private repo, dry-run first without creating the GitHub repo manually.",
+      "links": [
+        "#1592"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": "",
+      "migration_impact": "Shared JSON state (PM queue, fleet handoffs, scheduled ops, budget spend) now uses advisory flock with a wait deadline. Operators upgrading from older plate-core builds must upgrade every writer together.",
+      "agent_notes": "",
+      "migration_guidance": [
+        "Upgrade the gh-plate extension, plate-mcp, and any other plate-core consumers in the same checkout together (#1476). Older writers that poll a live PID in a `.lock` file can hang when a newer flock-based writer has released the lock but left the PID behind; older writers without flock can race PM queue updates against new locked writers.",
+        "Corrupt durable budget spend fail-closed: see docs/wiki/Troubleshooting.md (repair or delete .agentic/budget/spend.json; restart plate-mcp or use clear_save_refusal only as documented there; gh plate autonomy --budget-reset does not fix corrupt files)."
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": ".github/ISSUE_TEMPLATE/hardening.yml, .github/workflows/plate-pr-gates.yml, src/plate_core/pr_gates_checks.py, src/plate_core/pr_gates_contract.py",
+      "migration_impact": "Sync .github/ISSUE_TEMPLATE/hardening.yml and plate-pr-gates.yml from plate-core; Feature/Hardening PRs can no longer pass the fragment gate by touching versioned release JSON.",
+      "agent_notes": "Do not rely on edits under .agentic/releases/vX.Y.Z/ to satisfy plate-pr-gates release_fragment.",
+      "migration_guidance": [
+        "1. Run gh plate import-payload or copy updated hardening.yml and plate-pr-gates.yml from plate-core.",
+        "2. Ensure new Feature/Hardening PRs add fragments under .agentic/releases/unreleased/<slug>.json (or epic-* directories)."
+      ],
+      "links": [
+        "#1576"
+      ]
+    }
+  ],
+  "media": [],
+  "media_summary": {
+    "n_total": 0,
+    "n_pending": 0,
+    "n_approved": 0,
+    "n_rejected": 0,
+    "ready_for_release": false,
+    "has_media": false,
+    "pending": [],
+    "approved": []
+  },
+  "media_markdown": ""
+}

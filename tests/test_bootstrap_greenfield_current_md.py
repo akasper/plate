@@ -139,6 +139,7 @@ class BootstrapGreenfieldCurrentMdTests(unittest.TestCase):
                 apply_mode=False,
                 client=client,
                 adopt=False,
+                local_root=Path(tempfile.mkdtemp()),
             )
 
         copy_action = next(a for a in report.actions if a.name == "copy-template-payload")
@@ -202,7 +203,7 @@ class BootstrapGreenfieldCurrentMdTests(unittest.TestCase):
             "plate_core.bootstrap.resolve_template_source",
             return_value=(template_root, "bundled"),
         ):
-            run_bootstrap("akasper/gf-current", apply_mode=True, client=client)
+            run_bootstrap("akasper/gf-current", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
 
         tree_paths = git_store.get("tree_paths") or {}
         self.assertIn("CURRENT.md", tree_paths)
@@ -311,7 +312,7 @@ class BootstrapGreenfieldCurrentMdTests(unittest.TestCase):
             "plate_core.bootstrap.resolve_template_source",
             return_value=(template_root, "bundled"),
         ):
-            run_bootstrap("akasper/gf-milestone", apply_mode=True, client=client)
+            run_bootstrap("akasper/gf-milestone", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
 
         epic_posts = [
             c

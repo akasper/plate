@@ -562,6 +562,7 @@ def _save(data: dict[str, Any], base: Path | None = None) -> Path:
     return path
 
 
+
 def render_op_marker(payload: dict[str, Any]) -> str:
     return f"{MARKER_BEGIN}\n{json.dumps(payload, indent=2)}\n{MARKER_END}\n"
 
