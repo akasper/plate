@@ -164,6 +164,7 @@ class PayloadPycacheExclusionTests(unittest.TestCase):
                         "akasper/greenfield-pycache",
                         apply_mode=True,
                         client=client,
+                        local_root=Path(tempfile.mkdtemp()),
                     )
 
         copy_action = next(a for a in report.actions if a.name == "copy-template-payload")

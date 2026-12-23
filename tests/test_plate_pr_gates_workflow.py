@@ -1,4 +1,8 @@
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,7 +14,6 @@ from plate_core.pr_gates_contract import (
     RELEASE_FRAGMENT_PATH_RE,
     find_stale_required_check_contexts,
     missing_recommended_check_contexts,
-    release_fragment_path_js_expression,
     validate_feature_fragment_gate_on_all_admitted_pr_events,
     validate_merged_pr_gates_workflow,
     validate_pr_gates_multi_label_event_safety,
@@ -24,6 +27,53 @@ ENFORCING_TEMPLATE_GATES = (
     ("Gate — release window", "Release window", "pr_release_window_gate"),
     ("Gate — reviewer model", "Reviewer model", "pr_reviewer_model_gate"),
 )
+
+
+def _extract_post_pip_runtime_fallback(run_block: str) -> str:
+    """Inner else after pip install when plate_core import still fails."""
+    marker = 'if python3 -c "import plate_core.'
+    start = run_block.rfind(marker)
+    if start < 0:
+        raise AssertionError("post-pip import check not found")
+    tail = run_block[start:]
+    match = re.search(
+        r"if python3 -c .*? then\n              run_.*?\n            else\n(.*)\n            fi\n          fi",
+        tail,
+        re.DOTALL,
+    )
+    if match is None:
+        raise AssertionError("runtime-unavailable fallback else block not found")
+    return match.group(1)
+
+
+def _bash_runtime_fallback_script(
+    *,
+    fallback_body: str,
+    env: dict[str, str],
+    python3: Path,
+    tmp: Path,
+) -> tuple[int, str]:
+    script_path = tmp / "gate_fallback.sh"
+    exports = "\n".join(f'export {k}="{v}"' for k, v in env.items())
+    script_path.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+{exports}
+{fallback_body}
+""",
+        encoding="utf-8",
+    )
+    script_path.chmod(0o755)
+    proc = subprocess.run(
+        [str(shutil.which("bash") or "bash"), str(script_path)],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{tmp}:{os.environ.get('PATH', '')}",
+        },
+    )
+    return proc.returncode, proc.stdout + proc.stderr
 
 
 def _extract_step_run_block(workflow: str, step_name: str) -> str:
@@ -72,6 +122,36 @@ class PlatePrGatesRuntimeUnavailableTests(unittest.TestCase):
                 self.assertIn('src/plate_core"', block)
                 self.assertIn(f"import plate_core.{mod}", block)
                 self.assertIn("plate-core==", block)
+
+    @unittest.skipUnless(shutil.which("bash"), "bash required")
+    def test_template_runtime_fallback_else_executes_fail_closed_and_warn(self) -> None:
+        # Stub python3 is a real shell script that always fails, so no import
+        # probe can succeed through an ambient interpreter or `import` binary.
+        stub = "#!/bin/sh\nexit 1\n"
+        for step_name, title, _ in ENFORCING_TEMPLATE_GATES:
+            with self.subTest(gate=step_name):
+                block = _extract_step_run_block(self.payload, step_name)
+                fallback = _extract_post_pip_runtime_fallback(block)
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    tmp = Path(tmpdir)
+                    (tmp / "python3").write_text(stub, encoding="utf-8")
+                    (tmp / "python3").chmod(0o755)
+                    code, out = _bash_runtime_fallback_script(
+                        fallback_body=fallback,
+                        env={"PLATE_GATES_RUNTIME_UNAVAILABLE": ""},
+                        python3=tmp / "python3",
+                        tmp=tmp,
+                    )
+                    self.assertEqual(code, 1, msg=out)
+                    self.assertIn(f"::error title={title}::", out)
+                    code_warn, out_warn = _bash_runtime_fallback_script(
+                        fallback_body=fallback,
+                        env={"PLATE_GATES_RUNTIME_UNAVAILABLE": "warn"},
+                        python3=tmp / "python3",
+                        tmp=tmp,
+                    )
+                    self.assertEqual(code_warn, 0, msg=out_warn)
+                    self.assertIn(f"::warning title={title} (warn-only)::", out_warn)
 
     def test_mark_implemented_stays_warn_only_post_merge_side_effect(self) -> None:
         self.assertIn(
@@ -210,12 +290,13 @@ class PlatePrGatesWorkflowTests(unittest.TestCase):
             _step_if_requires_both_review_events(review_only.split("uses:")[0])[0],
         )
 
-    def test_feature_fragment_js_regex_is_generated_from_python(self):
+    def test_feature_fragment_gate_uses_plate_core_runtime(self):
+        from plate_core.pr_gates_contract import RELEASE_FRAGMENT_GATE_CLI_MODULE
+
         repo_path, payload_path = workflow_paths(REPO_ROOT)
-        expected = release_fragment_path_js_expression()
         for path in (repo_path, payload_path):
             text = path.read_text(encoding="utf-8")
-            self.assertIn(expected, text, msg=f"{path}")
+            self.assertIn(RELEASE_FRAGMENT_GATE_CLI_MODULE, text, msg=f"{path}")
         sample_ok = ".agentic/Releases/Unreleased/slug.JSON"
         self.assertTrue(RELEASE_FRAGMENT_PATH_RE.match(sample_ok))
 

@@ -7,12 +7,12 @@ This repository (`akasper/plate`) is the **implementation monorepo**. The instal
 | Surface | Target User | How to Install |
 |---|---|---|
 | `gh plate` extension | Humans and scripts — terminal PLATE operations | `gh extension install akasper/gh-plate` (pins `plate-core` via extension `PLATE_CORE_VERSION`) |
-| `plate-mcp` MCP server | AI agents — first-class tool calls via MCP | `pip install 'plate-core==0.12.2'` then `plate-mcp` (or `python -m plate_core.mcp_server`) |
+| `plate-mcp` MCP server | AI agents — first-class tool calls via MCP | `pip install 'plate-core==0.13.0'` then `plate-mcp` (or `python -m plate_core.mcp_server`) |
 | CLI agent plugin (Copilot CLI, Grok Build, …) | Interactive sessions — plate persona + MCP wiring | same runtime pin, then marketplace install from this repo (see below) |
 
 All surfaces share the same library code under `src/plate_core/`, so CLI, MCP, and plugins stay in parity.
 
-**Current public pin (v0.12.2):** prefer an explicit pip pin and a current `gh-plate` extension so agents do not mix 0.7.x runtime with 0.8.x docs.
+**Current public pin (v0.13.0):** prefer an explicit pip pin and a current `gh-plate` extension so agents do not mix 0.7.x runtime with 0.8.x docs.
 
 **Licensing**
 
@@ -38,22 +38,24 @@ See `AGENTS.md`, `SPEC.md`, and `docs/wiki/V1-Autonomy-Surfaces-Epic-Closeouts.m
 
 ## Quick Start
 
+**Install → adopt → first PR:** **[docs/quickstart.md](docs/quickstart.md)** (#1066 user-docs quickstart; rehearsal path for #1070).
+
 **New repository?** See **[docs/bootstrap/starting-a-new-repository.md](docs/bootstrap/starting-a-new-repository.md)** (empty `gh repo create`, then `gh plate bootstrap --greenfield`). Existing codebase: `docs/migration/adoption-guide.md`.
 
 ### Install versions (pip + gh-plate pin)
 
-After the **v0.12.2** cut, public surfaces are:
+After the **v0.13.0** cut, public surfaces are:
 
 | Surface | Expected version | Verify |
 |---|---|---|
-| PyPI `plate-core` | **0.12.2** (latest) | `python -c "import plate_core; print(plate_core.__version__)"` |
-| `gh` extension `akasper/gh-plate` | **v0.12.2** (ships `PLATE_CORE_VERSION=0.12.2`) | `gh extension list` · extension dir `PLATE_CORE_VERSION` |
-| This monorepo (dev) | `pyproject.toml` / `plate_core.__version__` **0.12.2** | `PYTHONPATH=src python -c "import plate_core; print(plate_core.__version__)"` |
+| PyPI `plate-core` | **0.13.0** (latest) | `python -c "import plate_core; print(plate_core.__version__)"` |
+| `gh` extension `akasper/gh-plate` | **v0.13.0** (ships `PLATE_CORE_VERSION=0.13.0`) | `gh extension list` · extension dir `PLATE_CORE_VERSION` |
+| This monorepo (dev) | `pyproject.toml` / `plate_core.__version__` **0.13.0** | `PYTHONPATH=src python -c "import plate_core; print(plate_core.__version__)"` |
 
 ```bash
 # Runtime (recommended pin for adopters and CI)
-pip install -U 'plate-core==0.12.2'
-python -c "import plate_core; print(plate_core.__version__)"   # expect 0.12.2
+pip install -U 'plate-core==0.13.0'
+python -c "import plate_core; print(plate_core.__version__)"   # expect 0.13.0
 
 # gh extension: install or upgrade so the thin shim pin matches
 gh extension install akasper/gh-plate        # first time
@@ -66,16 +68,16 @@ gh extension remove plate && gh extension install akasper/gh-plate
 #   cat "$(dirname "$(which gh-plate 2>/dev/null || true)")/PLATE_CORE_VERSION"
 ```
 
-**Pin mismatch symptom:** `gh plate` prints `plate-core version lock active ... ensuring plate-core==0.7.2` (or another older pin) while docs assume 0.12.2. Fix with extension upgrade/reinstall + `pip install -U 'plate-core==0.12.2'`. Self-migrate with an **explicit** target should not report false drift when pin already equals that target (`gh plate self-migrate --plan --json` / `--verify`).
+**Pin mismatch symptom:** `gh plate` prints `plate-core version lock active ... ensuring plate-core==0.7.2` (or another older pin) while docs assume 0.13.0. Fix with extension upgrade/reinstall + `pip install -U 'plate-core==0.13.0'`. Self-migrate with an **explicit** target should not report false drift when pin already equals that target (`gh plate self-migrate --plan --json` / `--verify`).
 
 **History rewrite (2026-10-23):** If `gh extension upgrade plate` cannot fast-forward, your local extension clone predates the scrub of `akasper/gh-plate` `main`. Use the reinstall command above; details in [docs/wiki/Troubleshooting.md](docs/wiki/Troubleshooting.md) (#1187).
 
 ### As a Python package (`plate-core` on PyPI + MCP)
 
 ```bash
-pip install -U 'plate-core==0.12.2'
+pip install -U 'plate-core==0.13.0'
 plate-mcp   # stdio MCP server for agents
-python -c "import plate_core; print(plate_core.__version__)"  # 0.12.2
+python -c "import plate_core; print(plate_core.__version__)"  # 0.13.0
 ```
 
 ### As a `gh` extension
@@ -91,25 +93,26 @@ gh plate release status
 gh plate adopt --json
 gh plate self-migrate --verify --json
 gh plate epic status --repo akasper/plate --json
+gh plate issue timeline 1423 --repo akasper/plate --json
 gh plate bootstrap --repo OWNER/REPO --adopt --json
 gh plate pr babysit 112 --repo akasper/plate --json
 ```
 
-The `gh plate` extension is published from a dedicated thin repository (`akasper/gh-plate`) so the GitHub CLI name starts with `gh-`. Implementation, the `plate-core` package, MCP entrypoint, plugins, and source live in this monorepo (`akasper/plate`). The extension **version-locks** runtime via sibling `VERSION` / `PLATE_CORE_VERSION` (#614) — keep it on **v0.12.2** for post-cut work.
+The `gh plate` extension is published from a dedicated thin repository (`akasper/gh-plate`) so the GitHub CLI name starts with `gh-`. Implementation, the `plate-core` package, MCP entrypoint, plugins, and source live in this monorepo (`akasper/plate`). The extension **version-locks** runtime via sibling `VERSION` / `PLATE_CORE_VERSION` (#614) — keep it on **v0.13.0** for post-cut work.
 
 ### As an MCP server (v1 baseline; works in Copilot CLI, Grok Build, and other compatible agents)
 
 ```sh
 # In a supported CLI agent session (e.g. Copilot CLI):
 /mcp connect /absolute/path/to/plate/plate-mcp
-# Then call tools: plate_health, plate_epic_status, plate_features, plate_bootstrap, plate_plan_epic, plate_pr_babysit, plate_resolve_review_thread, plate_agents, plate_agent, plate_skills, plate_skill
+# Then call tools: plate_health, plate_epic_status, plate_issue_timeline, plate_features, plate_bootstrap, plate_plan_epic, plate_pr_babysit, plate_resolve_review_thread, plate_agents, plate_agent, plate_skills, plate_skill
 ```
 
 ### As a CLI agent plugin (Copilot CLI, Grok Build, and other standards-compliant CLIs)
 
 ```sh
 # Install the runtime prerequisite first so the plugin's MCP command is available.
-pip install -U 'plate-core==0.12.2'
+pip install -U 'plate-core==0.13.0'
 
 # Register this repository as a marketplace, then install the plugin from it.
 copilot plugin marketplace add akasper/plate
@@ -146,7 +149,7 @@ Before cutting a release that ships marketplace install:
 1. Confirm `.github/plugin/marketplace.json` (Copilot → `source: "plugin"`) and `.grok-plugin/marketplace.json` (Grok → `./.plugin`) still point at the intended plugin payloads; versions match `plate-core`.
 2. If baseline catalog skills changed, run `python3 scripts/generate-plugin-skills.py` (and commit) so `plugin/SKILLS.md`, `plugin/skills/*/SKILL.md`, and the mirrored `.plugin/` copies stay in sync; then `python3 scripts/generate-plugin-skills.py --check`.
 3. Re-run `python3 scripts/generate-grok-plugin-index.py` (and commit) if `plugin/agents/`, `plugin/skills/`, `.mcp.json`, or manifest keys changed; then `python3 scripts/generate-grok-plugin-index.py --check`.
-4. Verify the runtime prerequisite is available with `pip install -U 'plate-core==0.12.2'` (`plate-mcp` on `PATH`; print `__version__`).
+4. Verify the runtime prerequisite is available with `pip install -U 'plate-core==0.13.0'` (`plate-mcp` on `PATH`; print `__version__`).
 5. Smoke-test the pre-launch install flows (Copilot + generator for Grok):
    ```sh
    copilot plugin marketplace add akasper/plate

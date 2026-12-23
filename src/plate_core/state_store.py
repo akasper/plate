@@ -15,6 +15,7 @@ __all__ = [
     "IllegalTransition",
     "CorruptStateError",
     "locked_json",
+    "file_lock",
     "atomic_write_json",
     "mutate_json",
     "load_strict",
@@ -277,10 +278,20 @@ def load_strict(path: Path | str) -> Any:
 
 
 @contextmanager
+def file_lock(path: Path | str) -> Iterator[None]:
+    """Exclusive lock adjacent to ``path`` without creating the target file."""
+    target = Path(path)
+    lock_path = target.with_suffix(target.suffix + ".lock")
+    with _lockfile(lock_path):
+        yield
+
+
+@contextmanager
 def locked_json(
     path: Path | str,
     *,
     missing_factory: Callable[[], dict[str, Any]] | None = None,
+    persist: list[bool] | None = None,
     lock_timeout_sec: float = LOCK_WAIT_TIMEOUT_SEC,
 ) -> Iterator[dict[str, Any]]:
     """Load (or create) a JSON object under an exclusive lock, then atomically persist."""
@@ -306,6 +317,13 @@ def locked_json(
                 raise TypeError("missing_factory must return a dict")
 
         yield data
+
+        should_persist = persist[0] if persist is not None else True
+        if not should_persist:
+            data.pop("__plate_dirty__", None)
+            return
+        if data.pop("__plate_dirty__", True) is False:
+            return
 
         if save_refused(target):
             raise CorruptStateError(f"refusing save for corrupt store {target}")

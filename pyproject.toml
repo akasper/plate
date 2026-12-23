@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "plate-core"
-version = "0.12.2"
+version = "0.13.0"
 description = "Product Lifecycle Automation Toolkit and Engine (PLATE): core library, gh extension, and MCP server for GitHub-native methodology automation"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -36,6 +36,13 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+# Minimal baseline (#1478): syntax/import errors only until a broader cleanup lands.
+select = ["E9", "F63", "F7", "F82"]
 
 [tool.setuptools.package-data]
 "plate_core" = [

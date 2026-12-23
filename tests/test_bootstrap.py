@@ -97,7 +97,7 @@ class BootstrapTests(unittest.TestCase):
                 "plate_core.bootstrap.resolve_template_source",
                 return_value=(template_root, "explicit_path"),
             ):
-                report = run_bootstrap("akasper/plate_core", apply_mode=False, client=client)
+                report = run_bootstrap("akasper/plate_core", apply_mode=False, client=client, local_root=Path(tempfile.mkdtemp()))
         states = {a.name: a.state for a in report.actions}
         self.assertEqual(states["copy-template-payload"], "planned")
         self.assertEqual(states["enable-wiki"], "planned")
@@ -318,6 +318,7 @@ class BootstrapTests(unittest.TestCase):
                     apply_mode=False,
                     client=client,
                     adopt=True,
+                    local_root=Path(tempfile.mkdtemp()),
                 )
         self.assertTrue(report.adoption_mode)
         self.assertTrue(report.next_steps)
@@ -386,7 +387,7 @@ class BootstrapTests(unittest.TestCase):
                 "plate_core.bootstrap.resolve_template_source",
                 return_value=(template_root, "explicit_path"),
             ):
-                report = run_bootstrap("akasper/test-repo", apply_mode=True, client=client)
+                report = run_bootstrap("akasper/test-repo", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
 
         # Find the PATCH call for has_wiki
         patch_calls = [
@@ -444,8 +445,11 @@ class BootstrapTests(unittest.TestCase):
         tree_paths = {entry.get("path") for entry in tree_entries if isinstance(entry, dict)}
         self.assertIn("AGENTS.md", tree_paths)
         self.assertIn("docs/wiki/Goals.md", tree_paths)
+        self.assertIn("docs/plate/PROCESS_SUMMARY.md", tree_paths)
         self.assertIn(".plate", tree_paths)
         self.assertNotIn("README.md", tree_paths)
+        self.assertFalse(any(p.startswith("docs/agents/") for p in tree_paths))
+        self.assertFalse(any(p.startswith("docs/bootstrap/") for p in tree_paths))
 
         plate_puts = [
             call for call in client.api.call_args_list
@@ -514,7 +518,7 @@ class BootstrapTests(unittest.TestCase):
                 "plate_core.bootstrap.resolve_template_source",
                 return_value=(template_root, "explicit_path"),
             ):
-                report = run_bootstrap("akasper/empty-repo", apply_mode=True, client=client)
+                report = run_bootstrap("akasper/empty-repo", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
 
         readme_puts = [
             c
@@ -587,7 +591,7 @@ class BootstrapTests(unittest.TestCase):
                 "plate_core.bootstrap.resolve_template_source",
                 return_value=(template_root, "explicit_path"),
             ):
-                report = run_bootstrap("akasper/empty-repo", apply_mode=True, client=client)
+                report = run_bootstrap("akasper/empty-repo", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
 
         readme_puts = [
             c
@@ -818,7 +822,7 @@ class BootstrapTests(unittest.TestCase):
                 "plate_core.bootstrap.resolve_template_source",
                 return_value=(template_root, "explicit_path"),
             ):
-                report = run_bootstrap("akasper/empty-agents", apply_mode=True, client=client)
+                report = run_bootstrap("akasper/empty-agents", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
 
         copy_action = next(a for a in report.actions if a.name == "copy-template-payload")
         self.assertIn("skipped but stale", copy_action.detail)
@@ -886,7 +890,7 @@ class BootstrapTests(unittest.TestCase):
                 "plate_core.bootstrap.resolve_template_source",
                 return_value=(template_root, "explicit_path"),
             ):
-                report = run_bootstrap("akasper/stale-repo", apply_mode=True, client=client)
+                report = run_bootstrap("akasper/stale-repo", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
 
         copy_action = next(a for a in report.actions if a.name == "copy-template-payload")
         self.assertIn("skipped but stale", copy_action.detail)
@@ -954,7 +958,7 @@ class BootstrapTests(unittest.TestCase):
                 return_value=(template_root, "explicit_path"),
             ):
                 with self.assertRaises(RuntimeError) as ctx:
-                    run_bootstrap("akasper/test-repo", apply_mode=True, client=client)
+                    run_bootstrap("akasper/test-repo", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
         msg = str(ctx.exception)
         self.assertIn("repo=akasper/test-repo", msg)
         self.assertIn("branch=main", msg)
@@ -1012,7 +1016,7 @@ class BootstrapTests(unittest.TestCase):
                 "plate_core.bootstrap.resolve_template_source",
                 return_value=(template_root, "explicit_path"),
             ):
-                run_bootstrap("akasper/grouped-repo", apply_mode=True, client=client)
+                run_bootstrap("akasper/grouped-repo", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
 
         contents_puts = [
             c
@@ -1088,7 +1092,7 @@ class BootstrapTests(unittest.TestCase):
                 return_value=(template_root, "explicit_path"),
             ):
                 with self.assertRaises(RuntimeError) as ctx:
-                    run_bootstrap("akasper/racy-repo", apply_mode=True, client=client)
+                    run_bootstrap("akasper/racy-repo", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
         self.assertIn("advanced from", str(ctx.exception).lower())
         patch_calls = [
             c
@@ -1146,7 +1150,7 @@ class BootstrapTests(unittest.TestCase):
                 return_value=(template_root, "explicit_path"),
             ):
                 with self.assertRaises(RuntimeError) as ctx:
-                    run_bootstrap("akasper/plate-dir", apply_mode=True, client=client)
+                    run_bootstrap("akasper/plate-dir", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
         self.assertIn("directory", str(ctx.exception).lower())
         commit_posts = [
             c
@@ -1196,6 +1200,7 @@ class BootstrapTests(unittest.TestCase):
                     apply_mode=False,
                     client=client,
                     adopt=False,
+                    local_root=Path(tempfile.mkdtemp()),
                 )
 
         create_action = next(a for a in report.actions if a.name == "create-github-repo")
@@ -1260,6 +1265,7 @@ class BootstrapTests(unittest.TestCase):
                     apply_mode=False,
                     client=client,
                     adopt=False,
+                    local_root=Path(tempfile.mkdtemp()),
                 )
 
         self.assertFalse(label_list_called["value"])
@@ -1347,6 +1353,7 @@ class BootstrapTests(unittest.TestCase):
                     apply_mode=True,
                     client=client,
                     adopt=False,
+                    local_root=Path(tempfile.mkdtemp()),
                 )
 
         org_create = [
@@ -1400,7 +1407,7 @@ class BootstrapTests(unittest.TestCase):
                 return_value=(template_root, "explicit_path"),
             ):
                 with self.assertRaises(RuntimeError) as ctx:
-                    run_bootstrap("akasper/denied-repo", apply_mode=True, client=client)
+                    run_bootstrap("akasper/denied-repo", apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
         msg = str(ctx.exception)
         self.assertIn("gh repo create akasper/denied-repo --private", msg)
 

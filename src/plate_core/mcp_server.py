@@ -21,6 +21,7 @@ from .bootstrap import run_bootstrap
 from .context_map import get_context_route, list_context_routes
 from .epics import get_epic_status
 from .features import get_features
+from .issue_timeline import build_issue_timeline, render_compact
 from .health import get_health
 from .mcp.tools import InitPlaywrightTool, RecordE2eGifTool, ValidateE2eTestsTool
 from .pr_babysit import (
@@ -123,6 +124,7 @@ from .monitoring import (
     run_market_monitor_procedure,
 )
 from .stubs import (
+    abandon_stub_create,
     author_and_create,
     author_stub,
     create_stub_issue,
@@ -139,6 +141,7 @@ from .bug_loop import (
     list_bug_loops,
     run_bug_loop_tick,
     start_bug_loop,
+    unblock_bug_loop,
     update_bug_loop,
 )
 from .feature_loop import (
@@ -150,6 +153,7 @@ from .feature_loop import (
     list_feature_loops,
     run_feature_loop_tick,
     start_feature_loop,
+    unblock_feature_loop,
     update_feature_loop,
 )
 from .design_validation import (
@@ -205,6 +209,7 @@ from .hybrid import (
 )
 from .scheduled_ops import (
     complete_op_run,
+    renew_op_run_lease,
     list_op_runs,
     list_ops,
     plan_op,
@@ -334,6 +339,19 @@ def _handle_tools_call(req_id: object, params: dict) -> None:
         elif name == "plate_epic_status":
             report = get_epic_status(args.get("repo"))
             payload = report.to_dict()
+        elif name == "plate_issue_timeline":
+            from .health import resolve_repo
+
+            target = resolve_repo(args.get("repo"))
+            issue_raw = args.get("issue")
+            if issue_raw is None:
+                raise ValueError("issue is required")
+            try:
+                issue_number = int(issue_raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("issue must be an integer") from exc
+            timeline = build_issue_timeline(target, issue_number)
+            payload = {**timeline, "compact": render_compact(timeline)}
         elif name == "init_playwright":
             payload = InitPlaywrightTool.execute(
                 args.get("repo_path", "."),
@@ -402,6 +420,7 @@ def _handle_tools_call(req_id: object, params: dict) -> None:
             payload = plan_first_qa_seed(
                 args.get("repo_root") or ".",
                 apply=bool(args.get("apply", False)),
+                force=bool(args.get("force", False)),
                 runner=None,
             )
         elif name == "plate_adoption_session":
@@ -1226,6 +1245,11 @@ def _handle_tools_call(req_id: object, params: dict) -> None:
                 note=args.get("note"),
                 mark_ready=bool(args.get("mark_ready") or args.get("ready") or False),
             )
+        elif name == "plate_stub_abandon":
+            payload = abandon_stub_create(
+                str(args.get("draft_id") or args.get("id") or ""),
+                force=bool(args.get("force")),
+            )
         elif name == "plate_stub_create":
             br = args.get("budget_remaining")
             if br is not None:
@@ -1314,18 +1338,28 @@ def _handle_tools_call(req_id: object, params: dict) -> None:
                 repo=args.get("repo"),
             )
         elif name == "plate_bug_loop_list":
-            payload = {
-                "runs": list_bug_loops(
-                    status=str(args.get("status") or "active"),
-                    limit=int(args.get("limit") or 50),
-                )
-            }
+            listed = list_bug_loops(
+                status=str(args.get("status") or "active"),
+                limit=int(args.get("limit") or 50),
+            )
+            payload = listed if isinstance(listed, dict) else {"runs": listed}
         elif name == "plate_bug_loop_get":
-            payload = {"run": get_bug_loop(str(args.get("run_id") or args.get("id") or ""))}
+            run = get_bug_loop(str(args.get("run_id") or args.get("id") or ""))
+            payload = (
+                {"store_corrupt": True, "error": run.get("error"), "run": None}
+                if isinstance(run, dict) and run.get("store_corrupt")
+                else {"run": run}
+            )
         elif name == "plate_bug_loop_cancel":
             payload = cancel_bug_loop(
                 str(args.get("run_id") or args.get("id") or ""),
                 note=str(args.get("note") or ""),
+            )
+        elif name == "plate_bug_loop_unblock":
+            payload = unblock_bug_loop(
+                str(args.get("run_id") or args.get("id") or ""),
+                note=str(args.get("note") or ""),
+                force=bool(args.get("force") or False),
             )
         elif name == "plate_bug_loop_update":
             payload = update_bug_loop(
@@ -1335,7 +1369,6 @@ def _handle_tools_call(req_id: object, params: dict) -> None:
                 pr_number=args.get("pr_number") or args.get("pr"),
                 branch=args.get("branch"),
                 note=args.get("note"),
-                checkpoint_id=args.get("checkpoint_id"),
             )
         elif name == "plate_bug_loop_feed":
             payload = {"items": bug_loop_feed_items(limit=int(args.get("limit") or 10))}
@@ -1387,18 +1420,28 @@ def _handle_tools_call(req_id: object, params: dict) -> None:
                 repo=args.get("repo"),
             )
         elif name == "plate_feature_loop_list":
-            payload = {
-                "runs": list_feature_loops(
-                    status=str(args.get("status") or "active"),
-                    limit=int(args.get("limit") or 50),
-                )
-            }
+            listed = list_feature_loops(
+                status=str(args.get("status") or "active"),
+                limit=int(args.get("limit") or 50),
+            )
+            payload = listed if isinstance(listed, dict) else {"runs": listed}
         elif name == "plate_feature_loop_get":
-            payload = {"run": get_feature_loop(str(args.get("run_id") or args.get("id") or ""))}
+            run = get_feature_loop(str(args.get("run_id") or args.get("id") or ""))
+            payload = (
+                {"store_corrupt": True, "error": run.get("error"), "run": None}
+                if isinstance(run, dict) and run.get("store_corrupt")
+                else {"run": run}
+            )
         elif name == "plate_feature_loop_cancel":
             payload = cancel_feature_loop(
                 str(args.get("run_id") or args.get("id") or ""),
                 note=str(args.get("note") or ""),
+            )
+        elif name == "plate_feature_loop_unblock":
+            payload = unblock_feature_loop(
+                str(args.get("run_id") or args.get("id") or ""),
+                note=str(args.get("note") or ""),
+                force=bool(args.get("force") or False),
             )
         elif name == "plate_feature_loop_update":
             payload = update_feature_loop(
@@ -1408,7 +1451,6 @@ def _handle_tools_call(req_id: object, params: dict) -> None:
                 pr_number=args.get("pr_number") or args.get("pr"),
                 branch=args.get("branch"),
                 note=args.get("note"),
-                checkpoint_id=args.get("checkpoint_id"),
                 cost_estimate_tokens=args.get("cost_estimate_tokens"),
             )
         elif name == "plate_feature_loop_feed":
@@ -1779,6 +1821,27 @@ def _handle_tools_call(req_id: object, params: dict) -> None:
                 status=str(args.get("status") or "done"),
                 note=str(args.get("note") or ""),
             )
+        elif name == "plate_scheduled_op_renew":
+            ext = args.get("extend_sec")
+            if ext is not None:
+                try:
+                    ext = int(ext)
+                except (TypeError, ValueError, OverflowError):
+                    payload = {
+                        "ok": False,
+                        "error": "extend_sec must be an integer",
+                        "extend_sec": ext,
+                    }
+                else:
+                    payload = renew_op_run_lease(
+                        str(args.get("run_id") or args.get("id") or ""),
+                        extend_sec=ext,
+                    )
+            else:
+                payload = renew_op_run_lease(
+                    str(args.get("run_id") or args.get("id") or ""),
+                    extend_sec=None,
+                )
         elif name == "plate_scheduled_ops_feed":
             payload = {
                 "items": ops_feed_items(
@@ -2254,6 +2317,27 @@ def run() -> None:
                                             "description": "owner/name. Optional if running inside repo clone.",
                                         }
                                     },
+                                },
+                            },
+                            {
+                                "name": "plate_issue_timeline",
+                                "description": (
+                                    "Return structured lifecycle timeline and compact text "
+                                    "for one issue from the local JSONL event log (#1423)."
+                                ),
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "repo": {
+                                            "type": "string",
+                                            "description": "owner/name. Optional if running inside repo clone.",
+                                        },
+                                        "issue": {
+                                            "type": "integer",
+                                            "description": "GitHub issue number.",
+                                        },
+                                    },
+                                    "required": ["issue"],
                                 },
                             },
                             {
@@ -3631,7 +3715,7 @@ def run() -> None:
                             },
                             {
                                 "name": "plate_pm_complete",
-                                "description": "Mark a PM assignment done/cancelled, or Approve & run (status=run|approve) to promote proposed→delegated with fleet/loop dispatch under explicit human consent (#660). Works when risk=off.",
+                                "description": "Transition a PM assignment via #1371 state machine: status=done|cancelled|blocked|proposed (from allowed from-states only), or Approve & run (status=run|approve|approved|approve_run|approve-and-run) to promote proposed/blocked→delegated with fleet/loop dispatch (#660). Illegal or unknown statuses return ok=false. Works when risk=off.",
                                 "inputSchema": {
                                     "type": "object",
                                     "properties": {
@@ -3639,7 +3723,7 @@ def run() -> None:
                                         "assignment_id": {"type": "string"},
                                         "status": {
                                             "type": "string",
-                                            "description": "done|cancelled|run|approve|delegated|proposed|blocked",
+                                            "description": "done|cancelled|blocked|proposed|run|approve|approved|approve_run|approve-and-run (validated transitions only; see PM_ASSIGNMENT_STATUS_DOC)",
                                         },
                                         "note": {"type": "string"},
                                     },
@@ -3917,6 +4001,22 @@ def run() -> None:
                                 },
                             },
                             {
+                                "name": "plate_stub_abandon",
+                                "description": "Abandon pending_create stub draft and return to pre-create status (#1395).",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "draft_id": {"type": "string"},
+                                        "id": {"type": "string"},
+                                        "force": {
+                                            "type": "boolean",
+                                            "description": "Allow abandoning ambiguous pending_create when list finds no marker match",
+                                        },
+                                    },
+                                    "required": ["draft_id"],
+                                },
+                            },
+                            {
                                 "name": "plate_stub_create",
                                 "description": "Create GitHub issue from stub draft (dry_run default true) (#637). #634 budget gate.",
                                 "inputSchema": {
@@ -4079,18 +4179,32 @@ def run() -> None:
                                 },
                             },
                             {
-                                "name": "plate_bug_loop_update",
-                                "description": "Update bug loop fields (stage, pr, branch, checkpoint) (#638).",
+                                "name": "plate_bug_loop_unblock",
+                                "description": "Unblock a budget-blocked bug loop run after budget re-check (#1388).",
                                 "inputSchema": {
                                     "type": "object",
                                     "properties": {
                                         "run_id": {"type": "string"},
+                                        "id": {"type": "string"},
+                                        "note": {"type": "string"},
+                                        "force": {"type": "boolean"},
+                                    },
+                                    "required": ["run_id"],
+                                },
+                            },
+                            {
+                                "name": "plate_bug_loop_update",
+                                "description": "Update bug loop fields (stage, pr, branch, note) (#638). Checkpoints are engine-owned only.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "run_id": {"type": "string"},
+                                        "id": {"type": "string"},
                                         "stage": {"type": "string"},
                                         "status": {"type": "string"},
                                         "pr_number": {"type": "integer"},
                                         "branch": {"type": "string"},
                                         "note": {"type": "string"},
-                                        "checkpoint_id": {"type": "string"},
                                     },
                                     "required": ["run_id"],
                                 },
@@ -4209,18 +4323,32 @@ def run() -> None:
                                 },
                             },
                             {
-                                "name": "plate_feature_loop_update",
-                                "description": "Update Feature loop fields (#639).",
+                                "name": "plate_feature_loop_unblock",
+                                "description": "Unblock a budget-blocked Feature loop run after budget re-check (#1388).",
                                 "inputSchema": {
                                     "type": "object",
                                     "properties": {
                                         "run_id": {"type": "string"},
+                                        "id": {"type": "string"},
+                                        "note": {"type": "string"},
+                                        "force": {"type": "boolean"},
+                                    },
+                                    "required": ["run_id"],
+                                },
+                            },
+                            {
+                                "name": "plate_feature_loop_update",
+                                "description": "Update Feature loop fields (#639). Checkpoints are engine-owned only.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "run_id": {"type": "string"},
+                                        "id": {"type": "string"},
                                         "stage": {"type": "string"},
                                         "status": {"type": "string"},
                                         "pr_number": {"type": "integer"},
                                         "branch": {"type": "string"},
                                         "note": {"type": "string"},
-                                        "checkpoint_id": {"type": "string"},
                                         "cost_estimate_tokens": {"type": "integer"},
                                     },
                                     "required": ["run_id"],
@@ -4770,6 +4898,18 @@ def run() -> None:
                                         "run_id": {"type": "string"},
                                         "status": {"type": "string"},
                                         "note": {"type": "string"},
+                                    },
+                                    "required": ["run_id"],
+                                },
+                            },
+                            {
+                                "name": "plate_scheduled_op_renew",
+                                "description": "Renew lease on a live scheduled op run while lease is active (#1377).",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "run_id": {"type": "string"},
+                                        "extend_sec": {"type": "integer"},
                                     },
                                     "required": ["run_id"],
                                 },

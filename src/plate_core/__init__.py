@@ -1,6 +1,6 @@
 """plate_core runtime package."""
 
-__version__ = "0.12.2"
+__version__ = "0.13.0"
 
 # Core subsystems
 from . import markers  # PLATES-CORE marker parsing, validation, and safe upstream sync (Issue #130)

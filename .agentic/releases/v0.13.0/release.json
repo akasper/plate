@@ -1,0 +1,262 @@
+{
+  "version": "0.13.0",
+  "summary": "PLATE 0.13.0 -- 21 change(s): 1052-ui-pr-image-check, 1066-user-quickstart, 1377-scheduled-op-leases, 1388-work-loop-engine, 1392-planning-state-machine....",
+  "cut_at": "2026-12-23T11:35:05Z",
+  "fragment_count": 21,
+  "fragment_slugs": [
+    "1052-ui-pr-image-check",
+    "1066-user-quickstart",
+    "1377-scheduled-op-leases",
+    "1388-work-loop-engine",
+    "1392-planning-state-machine",
+    "1395-stub-draft-state-machine",
+    "1423-issue-timeline",
+    "1455-release-pr-merge-commit",
+    "1551-lifecycle-flake",
+    "adoption-session-first-qa-state-machines-1396.json",
+    "ci-baseline-1478",
+    "finalize-squash-preview-status-1579",
+    "hardening-fragment-gate-1604",
+    "pm-assignment-state-machine-1371.json",
+    "pr-create-base-1552",
+    "pr-gates-runtime-fail-closed-1571",
+    "process-docs-custom-endpoint-guide-1512",
+    "process-docs-plateprocess",
+    "process-docs-pointer-import-1511",
+    "test-isolation-guard-1542",
+    "ui-pr-image-check-nits-1466"
+  ],
+  "entries": [
+    {
+      "change_type": "feature",
+      "surface": "plate_core.pr_ui_pr_image_check, .github/workflows/plate-ui-pr-image-check.yml, .agentic/ui-paths.yml",
+      "migration_impact": "Adopters receive the optional ui-pr-image workflow and may customize UI globs in .agentic/ui-paths.yml; default mode warns only.",
+      "agent_notes": "Only https://github.com/user-attachments/assets/... counts. Use Visual evidence: not applicable \u2014 <reason> to skip. Third-party cloud agents should route UI screenshot work to Copilot.",
+      "links": [
+        "#1052",
+        "#1048"
+      ]
+    },
+    {
+      "change_type": "docs",
+      "surface": "docs/quickstart.md",
+      "migration_impact": "No runtime change. Adopters and rehearsal operators should follow docs/quickstart.md instead of AGENTS.md for first-time setup.",
+      "agent_notes": "Command inventory matches src/plate_core/cli.py registrations verified in PR.",
+      "links": [
+        "#1066",
+        "#1070"
+      ]
+    },
+    {
+      "change_type": "hardening",
+      "surface": "src/plate_core/scheduled_ops.py, tests/test_scheduled_ops.py",
+      "migration_impact": "Legacy runs.json rows with status planned load as blocked without crashing. Operators should complete or cancel stuck running runs; expired leases become failed automatically on read.",
+      "agent_notes": "complete_op_run accepts only done, failed, and cancelled. Feed and what_next active-run readers exclude superseded runs and lease-expired failures after reaping.",
+      "links": [
+        "#1377",
+        "#1383"
+      ]
+    },
+    {
+      "change_type": "hardening",
+      "surface": "plate_core feature_loop / bug_loop stage machines",
+      "migration_impact": "Hand-edited runs.json with stage blocked or cancelled should use run status only; use unblock_feature_loop / unblock_bug_loop to recover budget-blocked starts.",
+      "agent_notes": "Public next_stage() raises InvalidStage for unknown stages. Cancel leaves stage at the last pipeline position while status becomes cancelled (feed/PM should read status). CLI/MCP expose --unblock and plate_*_loop_unblock for budget-blocked runs. Legacy stage cancelled/blocked values are repaired on load; atomic locked runs.json writes deferred.",
+      "migration_guidance": [
+        "1. If a run used stage cancelled, set status cancelled and restore a real pipeline stage before advancing.",
+        "2. After a budget-blocked start, call unblock_*_loop instead of editing runs.json to flip status to active."
+      ],
+      "links": [
+        "#1388",
+        "#1383"
+      ]
+    },
+    {
+      "change_type": "hardening",
+      "surface": "src/plate_core/planning.py, src/plate_core/epic_release_planning.py, tests/test_planning.py, tests/test_epic_release_planning.py",
+      "migration_impact": "Legacy plan JSON aliases (pending, revised, empty status) rewrite to canonical values on load; duplicate pending+decided files with the same basename reconcile on read (newer pending beats stale decided). Resubmit is allowed only from revise_requested (not from pending_approval).",
+      "agent_notes": "Host records stub creation via record_pending_plan_materialization; PLATE_SESSION_STATE docs drift left to #1380.",
+      "links": [
+        "#1392",
+        "#1383"
+      ]
+    },
+    {
+      "change_type": "hardening",
+      "surface": "src/plate_core/stubs.py, tests/test_stubs.py, docs/agents/stub-issues.md",
+      "migration_impact": "No API break; create_stub_issue still defaults dry_run=true. Resume links by PLATE-STUB draft id in issue body (not title). Refine/create/mark_ready behavior matches pre-#1395 except post-create local label edits remain rejected.",
+      "agent_notes": "Uses state_store.Machine + locked_json. Resume uses REST issues list since pending_create_at; create POST retries=1; ~120s pending_create lease; abandon_stub_create for stuck rows.",
+      "links": [
+        "#1395",
+        "#1383"
+      ]
+    },
+    {
+      "change_type": "feature",
+      "surface": "src/plate_core/issue_timeline.py, src/plate_core/cli.py, src/plate_core/mcp_server.py, src/plate_core/mcp/tool_profiles.py, tests/test_issue_timeline.py",
+      "migration_impact": "None; reads optional local .agentic/events/ logs when present.",
+      "agent_notes": "Compact output is UTF-8 byte capped at 2048; MCP returns timeline plus compact text. Depends on #1422 event log. from/to, owner, and actor stay empty until marker writers land in #1424; current integration_close events only populate summary and links.",
+      "links": [
+        "#1423",
+        "#1383"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": "plate_core.release / gh plate release cut|finalize / release.yml",
+      "migration_impact": "Adopters should merge Release PRs with a merge commit (not squash). After upgrading plate-core, `gh plate release cut` and finalize print merge-method guidance; finalize suggests `gh plate release finalize <ver> --force-hard-reset --apply` when squash is detected.",
+      "agent_notes": "Release PRs to main: `gh pr merge <N> --merge` only. If fast-forward fails with squash_merged_suspected, run the printed recovery command with maintainer approval. Optionally restrict merge methods on main in Settings \u2192 Rules (recommendation only).",
+      "links": [
+        "#1455",
+        "#1434",
+        "#1438"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": "tests/test_issue_lifecycle_events.py, plate_core.issue_lifecycle_events",
+      "migration_impact": "None.",
+      "agent_notes": "Full-suite runners should still keep lifecycle tests on TemporaryDirectory plate_root paths (never checkout .agentic/events).",
+      "links": [
+        "#1551",
+        "#1422"
+      ]
+    },
+    {
+      "change_type": "feature",
+      "surface": "",
+      "migration_impact": "Non-force start after a completed session returns exit 1 (session_completed_restart_requires_force). Corrupt session.json refuses non-force start (marker_unreadable). Re-complete with an explicit timestamp on an already-completed session returns illegal_transition. Session complete without started_at returns no_session. Apply with suspected_seeded offline marker requires --force.",
+      "agent_notes": ""
+    },
+    {
+      "change_type": "hardening",
+      "surface": ".github/workflows",
+      "migration_impact": "Adopters copying akasper/plate workflows may adopt the same ruff baseline, matrix, and action pin pattern; pr-gates fail-open policy unchanged.",
+      "agent_notes": "Deferred S9/#1320 pr-gates fail-closed and release.yml/pages.yml SHA pins (documented on PR).",
+      "links": [
+        "#1478"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": "plate_core.release fast_forward_release_branches / format_fast_forward_failure_comment",
+      "migration_impact": "None for consumers; finalize JSON/comment shape gains consistent squash_merged_status on apply.",
+      "agent_notes": "Use squash_merged_status instead of inferring from squash_merged_suspected alone when building tooling on finalize output.",
+      "migration_guidance": [],
+      "links": [
+        "#1579"
+      ]
+    },
+    {
+      "change_type": "hardening",
+      "surface": ".github/workflows/plate-pr-gates.yml, src/plate_core/pr_gates_checks.py, src/plate_core/pr_release_fragment_gate.py",
+      "migration_impact": "Downstream repos should sync plate-pr-gates.yml and hardening.yml only after upgrading to plate-core >= 0.12.2 (first release that ships plate_core.pr_release_fragment_gate). The template payload still pins plate-core==0.12.1 until that version is published; do not sync the new gate workflow while pinned at 0.12.1. Hardening-labeled PRs no longer pass the fragment gate on path match alone.",
+      "agent_notes": "Feature PR fragment behavior (unreleased or epic paths, no content gate) is unchanged.",
+      "migration_guidance": [
+        "1. Upgrade to plate-core >= 0.12.2 on PyPI (or use in-tree plate-core from plate main/release-minor via PYTHONPATH) before importing payload changes that invoke plate_core.pr_release_fragment_gate.",
+        "2. Run gh plate import-payload or copy updated plate-pr-gates.yml and .github/ISSUE_TEMPLATE/hardening.yml from plate-core after the upgrade.",
+        "3. Hardening PRs must add a new `.agentic/releases/unreleased/<slug>.json` with `change_type: \"hardening\"` (epic-* directories are not allowed; the file must be added in the PR, not only modified)."
+      ],
+      "links": [
+        "#1604"
+      ]
+    },
+    {
+      "change_type": "hardening",
+      "surface": "",
+      "migration_impact": "",
+      "agent_notes": ""
+    },
+    {
+      "change_type": "feature",
+      "surface": "gh plate pr create, plate_core.pr_preflight",
+      "migration_impact": "Agents may use `gh plate pr create -- --body-file \u2026 --label Feature --label area:cli` without spelling `--base`, or `gh plate pr create --base <branch> -- --body-file \u2026 --label Feature`; pass gh-only flags after `--`.",
+      "agent_notes": "Do not pass --base both as a plate flag and after `--`. Run `PYTHONPATH=src python3 -m unittest tests.test_pr_preflight.PrCreateBaseTests` for regression.",
+      "links": [
+        "#1552"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": "template payload plate-pr-gates.yml (main-source, release-window, reviewer-model)",
+      "migration_impact": "Consumer repos that customized the pip-install fallback on main-source, release-window, or reviewer-model steps should regenerate plate-pr-gates from plate-core or merge the fail-closed else branch. Set repository variable PLATE_GATES_RUNTIME_UNAVAILABLE=warn only if you intentionally accept a green pr-gates check when PyPI or the pin is unavailable.",
+      "agent_notes": "Do not rely on a missing plate-core install to skip main-source, release-window, or reviewer-model enforcement. Prefer pinning plate-core in the workflow or vendoring src/plate_core.",
+      "migration_guidance": [
+        "1. Run `python scripts/build_plate_pr_gates_workflow.py` after upgrading plate-core, or `gh plate import-payload` to refresh `.github/workflows/plate-pr-gates.yml`.",
+        "2. If you copied the old warn-only else branch into a fork, replace it with the fail-closed block or set `PLATE_GATES_RUNTIME_UNAVAILABLE=warn` at repo or workflow scope.",
+        "3. mark-implemented remains warn-only; no action required for that step unless you customized it separately."
+      ],
+      "links": [
+        "#1571"
+      ]
+    },
+    {
+      "change_type": "docs",
+      "surface": "docs/migration",
+      "migration_impact": "Documentation only. Custom hosting still requires manual Wrangler deploy; no new CLI or schema keys.",
+      "agent_notes": "States single-tag-per-deployment MCP semantics and lists epic out-of-scope items (multi-version URL, auth, CI deploy).",
+      "links": [
+        "#1512",
+        "#1508",
+        "#1511"
+      ]
+    },
+    {
+      "change_type": "feature",
+      "surface": "services/process-docs",
+      "migration_impact": "No adopter repo changes in this slice; operators deploy by hand from a release tag checkout.",
+      "agent_notes": "No version URL prefixes; release tag is chosen at npm run bundle time. No CI deploy workflow or Cloudflare secrets in repo.",
+      "links": [
+        "#1508",
+        "#1509",
+        "#1510"
+      ]
+    },
+    {
+      "change_type": "feature",
+      "surface": "import-payload",
+      "migration_impact": "",
+      "agent_notes": "",
+      "links": [
+        "#1511",
+        "#1503",
+        "#1508",
+        "#1512"
+      ]
+    },
+    {
+      "change_type": "feature",
+      "surface": "tests/checkout_isolation_guard.py, tests/__main__.py, .github/workflows/ci.yml",
+      "migration_impact": "Adopters copying ci.yml should run python -m tests (or keep unittest discover only if they opt out with PLATE_SKIP_CHECKOUT_ISOLATION=1).",
+      "agent_notes": "Leaking tests are sandboxed with isolated_cwd (TemporaryDirectory + chdir). test_mcp_registry remains #1540 scope.",
+      "links": [
+        "#1542",
+        "#1537",
+        "#1540"
+      ]
+    },
+    {
+      "change_type": "fix",
+      "surface": "src/plate_core/pr_ui_pr_image_check.py",
+      "migration_impact": "No action required; existing globs and escape-hatch bodies keep working. A malformed .agentic/ui-paths.yml now emits a warning and falls back to built-in defaults.",
+      "agent_notes": "`Visual evidence: not applicable <dash> <reason>` accepts em dash, en dash, or hyphen. Malformed ui-paths.yml warns on stderr and uses DEFAULT_UI_GLOBS.",
+      "links": [
+        "#1466",
+        "#1465",
+        "#1052"
+      ]
+    }
+  ],
+  "media": [],
+  "media_summary": {
+    "n_total": 0,
+    "n_pending": 0,
+    "n_approved": 0,
+    "n_rejected": 0,
+    "ready_for_release": false,
+    "has_media": false,
+    "pending": [],
+    "approved": []
+  },
+  "media_markdown": ""
+}

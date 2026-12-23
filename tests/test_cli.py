@@ -115,7 +115,7 @@ class CliTests(unittest.TestCase):
             payload = json.loads(out.getvalue().strip())
             self.assertFalse(payload["present"])
             self.assertEqual(payload["source"], "defaults")
-            self.assertEqual(payload["resolved_version"], "1.3")
+            self.assertEqual(payload["resolved_version"], "1.4")
 
     def test_config_init_json_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,7 +126,7 @@ class CliTests(unittest.TestCase):
             payload = json.loads(out.getvalue().strip())
             self.assertTrue(payload["present"])
             self.assertTrue((Path(tmp) / ".plate").exists())
-            self.assertEqual(payload["resolved_version"], "1.3")
+            self.assertEqual(payload["resolved_version"], "1.4")
 
     def test_config_validate_invalid_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -158,7 +158,7 @@ class CliTests(unittest.TestCase):
             payload = json.loads(out.getvalue().strip())
             self.assertTrue(payload["changed"])
             self.assertFalse(payload["applied"])
-            self.assertEqual(payload["current_version"], "1.3")
+            self.assertEqual(payload["current_version"], "1.4")
 
     def test_agents_json_output(self):
         out = io.StringIO()
@@ -557,6 +557,47 @@ class CliTests(unittest.TestCase):
         mock_reset.assert_not_called()
         mock_ensure.assert_called_once()
         self.assertTrue(mock_ensure.call_args.kwargs.get("dry_run"))
+
+    @patch("plate_core.release.validate_release_workspace")
+    @patch("plate_core.release._load_release")
+    @patch("plate_core.release.create_github_release")
+    @patch("plate_core.release.fast_forward_release_branches")
+    @patch("plate_core.release.perform_guarded_hard_reset")
+    @patch("plate_core.release.ensure_next_release_issue")
+    @patch("plate_core.release.set_next_release_release_window_open")
+    @patch("plate_core.release.plan_gh_plate_sync")
+    def test_release_finalize_squash_blocked_prints_recovery(
+        self,
+        mock_plan,
+        mock_set_rw,
+        mock_ensure,
+        mock_reset,
+        mock_ff,
+        mock_create,
+        mock_load_release,
+        mock_validate,
+    ):
+        """#1455: squash-detected fast-forward failure prints exact admin recovery command."""
+        repo_root = str(Path(__file__).resolve().parents[1])
+        mock_validate.return_value = type(
+            "R", (), {"errors": [], "release_version": "0.10.0", "repo_root": repo_root}
+        )()
+        mock_load_release.return_value = {"version": "0.10.0"}
+        mock_create.return_value = {"tag": "v0.10.0", "exists": True}
+        mock_ff.return_value = {
+            "ok": False,
+            "squash_merged_suspected": True,
+            "recovery_command": "gh plate release finalize 0.10.0 --force-hard-reset --apply",
+        }
+        mock_set_rw.return_value = {"ok": True}
+        mock_ensure.return_value = {"exists": True}
+        mock_plan.return_value = {"ok": True}
+        err = io.StringIO()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["release", "finalize", "0.10.0", "--apply"])
+        self.assertEqual(code, 1)
+        self.assertIn("--force-hard-reset --apply", err.getvalue())
 
     @patch("plate_core.cli.get_autonomy_status")
     def test_autonomy_status_prints_pressure_and_pause(self, mock_status):

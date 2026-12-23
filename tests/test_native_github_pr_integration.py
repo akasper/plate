@@ -258,8 +258,6 @@ class NativeGitHubPrIntegrationTests(unittest.TestCase):
             "src/plate_core/template_payload/.github/workflows/release.yml",
         ):
             workflow = read_text(rel)
-            if "Warn when Release PR merge may break" not in workflow:
-                continue
             warn_block = workflow.split("Warn when Release PR merge may break", 1)[1].split(
                 "Resolve release", 1
             )[0]

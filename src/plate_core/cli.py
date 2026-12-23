@@ -174,6 +174,7 @@ from .monitoring import (
     run_market_monitor_procedure,
 )
 from .stubs import (
+    abandon_stub_create,
     author_and_create,
     author_stub,
     create_stub_issue,
@@ -253,6 +254,7 @@ from .hybrid import (
 )
 from .scheduled_ops import (
     complete_op_run,
+    renew_op_run_lease,
     list_op_runs,
     list_ops,
     plan_op,
@@ -480,6 +482,22 @@ def cmd_what_next(args: argparse.Namespace) -> int:
     return 0 if not out.get("error") else 1
 
 
+def cmd_issue_timeline(args: argparse.Namespace) -> int:
+    from .issue_timeline import build_issue_timeline, render_compact
+
+    repo = resolve_repo(args.repo)
+    timeline = build_issue_timeline(repo, int(args.issue))
+    if args.json:
+        print(json.dumps(timeline))
+        return 0
+    compact = render_compact(timeline)
+    if compact:
+        print(compact)
+    else:
+        print(f"no lifecycle events for {repo}#{args.issue}")
+    return 0
+
+
 def cmd_epic_status(args: argparse.Namespace) -> int:
     report = get_epic_status(args.repo)
     if args.json:
@@ -637,6 +655,7 @@ def cmd_adopt(args: argparse.Namespace) -> int:
         report = plan_first_qa_seed(
             getattr(args, "repo_root", ".") or ".",
             apply=bool(getattr(args, "apply_first_qa", False)),
+            force=bool(getattr(args, "force", False)),
             runner=None,
         )
         if args.json:
@@ -1715,6 +1734,7 @@ def cmd_pr_create(args: argparse.Namespace) -> int:
         gh_argv,
         repo=args.repo,
         repo_root=getattr(args, "repo_root", None) or ".",
+        base=getattr(args, "base", None),
     )
     if args.json:
         print(format_preflight_json(report), end="")
@@ -2806,6 +2826,7 @@ def cmd_scheduled_ops(args: argparse.Namespace) -> int:
             getattr(args, "plan", None),
             getattr(args, "runs", False),
             getattr(args, "complete", None),
+            getattr(args, "renew", None),
         ]
     ):
         if getattr(args, "status", False) or (
@@ -2814,6 +2835,7 @@ def cmd_scheduled_ops(args: argparse.Namespace) -> int:
             and not getattr(args, "plan", None)
             and not getattr(args, "runs", False)
             and not getattr(args, "complete", None)
+            and not getattr(args, "renew", None)
         ):
             st = scheduled_ops_status(
                 risk_tolerance=str(getattr(args, "risk_tolerance", None) or "medium")
@@ -2897,6 +2919,32 @@ def cmd_scheduled_ops(args: argparse.Namespace) -> int:
             print(json.dumps(out))
             return 0 if out.get("ok") else 1
         print(f"complete ok={out.get('ok')}")
+        return 0 if out.get("ok") else 1
+
+    if getattr(args, "renew", None):
+        extend = getattr(args, "renew_extend_sec", None)
+        if extend is not None:
+            try:
+                extend = int(extend)
+            except (TypeError, ValueError, OverflowError):
+                payload = {
+                    "ok": False,
+                    "error": "extend_sec must be an integer",
+                    "extend_sec": extend,
+                }
+                if args.json:
+                    print(json.dumps(payload))
+                    return 1
+                print(payload["error"])
+                return 1
+        out = renew_op_run_lease(
+            str(args.renew),
+            extend_sec=extend,
+        )
+        if args.json:
+            print(json.dumps(out))
+            return 0 if out.get("ok") else 1
+        print(f"renew ok={out.get('ok')} lease_until={out.get('lease_until')}")
         return 0 if out.get("ok") else 1
 
     return 0
@@ -3451,10 +3499,17 @@ def cmd_feature_loop(args: argparse.Namespace) -> int:
         return 0
 
     if getattr(args, "list", False):
-        rows = list_feature_loops(
+        listed = list_feature_loops(
             status=str(getattr(args, "status", None) or "active"),
             limit=int(getattr(args, "limit", 50) or 50),
         )
+        if isinstance(listed, dict):
+            if args.json:
+                print(json.dumps(listed))
+                return 1
+            print(listed.get("error") or "store corrupt", file=sys.stderr)
+            return 1
+        rows = listed
         if args.json:
             print(json.dumps({"runs": rows}))
             return 0
@@ -3467,6 +3522,12 @@ def cmd_feature_loop(args: argparse.Namespace) -> int:
 
     if getattr(args, "get", None):
         r = get_feature_loop(str(args.get))
+        if isinstance(r, dict) and r.get("store_corrupt"):
+            if args.json:
+                print(json.dumps({"store_corrupt": True, "error": r.get("error"), "run": None}))
+                return 1
+            print(r.get("error") or "store corrupt", file=sys.stderr)
+            return 1
         if args.json:
             print(json.dumps({"run": r}))
             return 0 if r else 1
@@ -3516,6 +3577,20 @@ def cmd_feature_loop(args: argparse.Namespace) -> int:
         print(f"cancel ok={out.get('ok')}")
         return 0 if out.get("ok") else 1
 
+    if getattr(args, "unblock", None):
+        from plate_core.feature_loop import unblock_feature_loop
+
+        out = unblock_feature_loop(
+            str(args.unblock),
+            note=getattr(args, "note", None) or "",
+            force=bool(getattr(args, "force", False)),
+        )
+        if args.json:
+            print(json.dumps(out))
+            return 0 if out.get("ok") else 1
+        print(f"unblock ok={out.get('ok')}")
+        return 0 if out.get("ok") else 1
+
     if getattr(args, "feed", False):
         rows = feature_loop_feed_items(limit=int(getattr(args, "limit", 10) or 10))
         if args.json:
@@ -3557,7 +3632,17 @@ def cmd_feature_loop(args: argparse.Namespace) -> int:
 def cmd_bug_loop(args: argparse.Namespace) -> int:
     """Autonomous bug resolution loop orchestration (#638)."""
     if getattr(args, "list", False):
-        rows = list_bug_loops(status=str(getattr(args, "status", None) or "active"), limit=int(getattr(args, "limit", 50) or 50))
+        listed = list_bug_loops(
+            status=str(getattr(args, "status", None) or "active"),
+            limit=int(getattr(args, "limit", 50) or 50),
+        )
+        if isinstance(listed, dict):
+            if args.json:
+                print(json.dumps(listed))
+                return 1
+            print(listed.get("error") or "store corrupt", file=sys.stderr)
+            return 1
+        rows = listed
         if args.json:
             print(json.dumps({"runs": rows}))
             return 0
@@ -3567,6 +3652,12 @@ def cmd_bug_loop(args: argparse.Namespace) -> int:
 
     if getattr(args, "get", None):
         r = get_bug_loop(str(args.get))
+        if isinstance(r, dict) and r.get("store_corrupt"):
+            if args.json:
+                print(json.dumps({"store_corrupt": True, "error": r.get("error"), "run": None}))
+                return 1
+            print(r.get("error") or "store corrupt", file=sys.stderr)
+            return 1
         if args.json:
             print(json.dumps({"run": r}))
             return 0 if r else 1
@@ -3610,6 +3701,20 @@ def cmd_bug_loop(args: argparse.Namespace) -> int:
             print(json.dumps(out))
             return 0 if out.get("ok") else 1
         print(f"cancel ok={out.get('ok')}")
+        return 0 if out.get("ok") else 1
+
+    if getattr(args, "unblock", None):
+        from plate_core.bug_loop import unblock_bug_loop
+
+        out = unblock_bug_loop(
+            str(args.unblock),
+            note=getattr(args, "note", None) or "",
+            force=bool(getattr(args, "force", False)),
+        )
+        if args.json:
+            print(json.dumps(out))
+            return 0 if out.get("ok") else 1
+        print(f"unblock ok={out.get('ok')}")
         return 0 if out.get("ok") else 1
 
     if getattr(args, "feed", False):
@@ -3665,6 +3770,17 @@ def cmd_stub(args: argparse.Namespace) -> int:
         for d in rows:
             print(f"{d.get('id')} [{d.get('status')}] {d.get('issue_type')}: {d.get('title')}")
         return 0
+
+    if getattr(args, "abandon", None):
+        out = abandon_stub_create(
+            str(args.abandon),
+            force=bool(getattr(args, "force", False)),
+        )
+        if args.json:
+            print(json.dumps(out))
+            return 0 if out.get("ok") else 1
+        print(f"ok={out.get('ok')} status={out.get('status')}")
+        return 0 if out.get("ok") else 1
 
     if getattr(args, "refine", None):
         ac = []
@@ -4569,6 +4685,16 @@ def cmd_release_finalize(args: argparse.Namespace) -> int:
 
     if apply and not force_hard_reset and not ff_info.get("ok", True):
         print("\nFinalize aborted: release branch fast-forward did not succeed.", file=sys.stderr)
+        if ff_info.get("squash_merged_suspected"):
+            from plate_core.release import format_release_finalize_recovery_command
+
+            recovery = ff_info.get("recovery_command") or format_release_finalize_recovery_command(version)
+            print(
+                "\nSquash-merged release detected (release-track head is not an ancestor of the tag "
+                "while tree content matches).",
+                file=sys.stderr,
+            )
+            print(f"Recovery command (admin, after maintainer approval):\n  {recovery}", file=sys.stderr)
         return 1
 
     print("\nFinalize actions complete (where guards/apply allowed).")
@@ -5153,6 +5279,17 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--json", action="store_true", help="Output JSON")
     status.set_defaults(func=cmd_epic_status)
 
+    issue_cmd = sub.add_parser("issue", help="Issue lifecycle commands")
+    issue_sub = issue_cmd.add_subparsers(dest="issue_command", required=True)
+    issue_timeline = issue_sub.add_parser(
+        "timeline",
+        help="Show compact lifecycle timeline from the local event log (#1423)",
+    )
+    issue_timeline.add_argument("issue", type=int, help="Issue number")
+    issue_timeline.add_argument("--repo", help="owner/name; defaults to git remote origin")
+    issue_timeline.add_argument("--json", action="store_true", help="Output JSON timeline")
+    issue_timeline.set_defaults(func=cmd_issue_timeline)
+
     features = sub.add_parser("features", help="Show optional PLATE feature detection")
     features.add_argument("--repo", help="owner/name; defaults to git remote origin")
     features.add_argument("--json", action="store_true", help="Output JSON")
@@ -5684,11 +5821,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pr_create.add_argument("--repo", help="owner/name; defaults to git remote origin")
     pr_create.add_argument("--repo-root", default=".", help="Repository root (default: .)")
+    pr_create.add_argument(
+        "--base",
+        help="Integration base for gh pr create (default: configured integration base). "
+        "Do not combine with --base after --.",
+    )
     pr_create.add_argument("--json", action="store_true", help="Output JSON preflight report on failure")
     pr_create.add_argument(
         "gh_argv",
         nargs=argparse.REMAINDER,
-        help="Arguments forwarded to gh pr create after preflight passes",
+        help="Arguments forwarded to gh pr create after preflight (--base allowed here only if not passed above)",
     )
     pr_create.set_defaults(func=cmd_pr_create)
 
@@ -6060,6 +6202,14 @@ def build_parser() -> argparse.ArgumentParser:
     sops.add_argument("--run-status", dest="run_status", default="all")
     sops.add_argument("--complete", metavar="RUN_ID")
     sops.add_argument("--complete-status", dest="complete_status", default="done")
+    sops.add_argument("--renew", metavar="RUN_ID", help="Renew lease on a live run (#1377)")
+    sops.add_argument(
+        "--renew-extend-sec",
+        dest="renew_extend_sec",
+        type=int,
+        default=None,
+        help="Seconds to extend lease (default: op lease window)",
+    )
     sops.add_argument("--note", default="")
     sops.add_argument("--limit", type=int, default=50)
     sops.add_argument(
@@ -6258,6 +6408,16 @@ def build_parser() -> argparse.ArgumentParser:
     featloop.add_argument("--advance", metavar="RUN_ID")
     featloop.add_argument("--tick", metavar="RUN_ID")
     featloop.add_argument("--cancel", metavar="RUN_ID")
+    featloop.add_argument(
+        "--unblock",
+        metavar="RUN_ID",
+        help="Unblock a budget-blocked run after re-checking budget (blocked→active)",
+    )
+    featloop.add_argument(
+        "--force",
+        action="store_true",
+        help="With --unblock: skip budget re-check (not recommended)",
+    )
     featloop.add_argument("--feed", action="store_true")
     featloop.add_argument("--apply", action="store_true")
     featloop.add_argument("--fetch-gates", dest="fetch_gates", action="store_true")
@@ -6305,6 +6465,16 @@ def build_parser() -> argparse.ArgumentParser:
     bugloop.add_argument("--advance", metavar="RUN_ID")
     bugloop.add_argument("--tick", metavar="RUN_ID")
     bugloop.add_argument("--cancel", metavar="RUN_ID")
+    bugloop.add_argument(
+        "--unblock",
+        metavar="RUN_ID",
+        help="Unblock a budget-blocked run after re-checking budget (blocked→active)",
+    )
+    bugloop.add_argument(
+        "--force",
+        action="store_true",
+        help="With --unblock: skip budget re-check (not recommended)",
+    )
     bugloop.add_argument("--feed", action="store_true")
     bugloop.add_argument("--apply", action="store_true", help="With --tick: allow auto-advance when gates clean")
     bugloop.add_argument("--fetch-gates", dest="fetch_gates", action="store_true")
@@ -6332,6 +6502,16 @@ def build_parser() -> argparse.ArgumentParser:
     stub.add_argument("--note", default="")
     stub.add_argument("--ready", action="store_true", help="With --refine: mark ready-to-work")
     stub.add_argument("--create", metavar="DRAFT_ID", help="Create GitHub issue from draft")
+    stub.add_argument(
+        "--abandon",
+        metavar="DRAFT_ID",
+        help="Abandon pending_create and return draft to pre-create status (#1395)",
+    )
+    stub.add_argument(
+        "--force",
+        action="store_true",
+        help="With --abandon: allow abandoning ambiguous pending_create after list scan",
+    )
     stub.add_argument("--apply", action="store_true", help="Actually create (default dry for --create; with --intent creates on GH)")
     stub.add_argument("--dry-create", dest="dry_create", action="store_true", help="After author, dry-run create payload")
     stub.add_argument("--feed", action="store_true")
