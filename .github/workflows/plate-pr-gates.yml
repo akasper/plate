@@ -55,7 +55,7 @@ jobs:
           github.event_name == 'pull_request_review_comment' ||
           (github.event_name == 'pull_request' &&
           contains(fromJSON('["opened","edited","synchronize","reopened","labeled","unlabeled","milestoned","demilestoned","ready_for_review"]'), github.event.action))
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             async function loadPullRequest() {
@@ -119,7 +119,7 @@ jobs:
           github.event_name == 'pull_request' ||
           github.event_name == 'pull_request_review' ||
           github.event_name == 'pull_request_review_comment'
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             async function loadPullRequest() {
@@ -449,7 +449,7 @@ jobs:
           github.event_name == 'pull_request_review' ||
           github.event_name == 'pull_request_review_comment'
         id: feature_labels
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             async function loadPullRequest() {
@@ -508,7 +508,7 @@ jobs:
           github.event_name == 'pull_request_review' ||
           github.event_name == 'pull_request_review_comment' ||
           (github.event_name == 'pull_request' && contains(fromJSON('["opened","reopened","synchronize","ready_for_review","labeled","unlabeled","milestoned","demilestoned","edited"]'), github.event.action))
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           PLATE_PR_FEEDBACK_AGENTS: ${{ vars.PLATE_PR_FEEDBACK_AGENTS }}
         with:
@@ -629,7 +629,7 @@ jobs:
           github.event_name == 'pull_request_review' ||
           github.event_name == 'pull_request_review_comment'
         id: release_gate_detect
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             async function loadPullRequest() {

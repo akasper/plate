@@ -27,7 +27,7 @@ jobs:
     steps:
       - name: Detect third-party agent feedback
         id: detect
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           AGENT_LOGINS: ${{ vars.PLATE_PR_FEEDBACK_AGENTS }}
           MANUAL_PR_NUMBER: ${{ github.event.inputs.pr_number }}
@@ -172,7 +172,7 @@ jobs:
 
       - name: Trigger Copilot inline on PR
         if: steps.detect.outputs.should_act == 'true'
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           REVIEWER: ${{ steps.detect.outputs.reviewer }}
           PR_NUMBER: ${{ steps.detect.outputs.pr_number }}
