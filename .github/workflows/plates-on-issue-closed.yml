@@ -26,7 +26,7 @@ jobs:
     steps:
       - name: Extract trusted usage report from closing comment
         id: usage
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             const TRUSTED_ASSOCIATIONS = new Set(['COLLABORATOR', 'MEMBER', 'OWNER']);
@@ -138,7 +138,7 @@ jobs:
             core.setOutput('already_recorded', alreadyRecorded ? 'true' : 'false');
       - name: Record validated cost row on issue (no default-branch push)
         if: steps.usage.outputs.has_report == 'true' && steps.usage.outputs.already_recorded != 'true'
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           RECORD_BODY: ${{ steps.usage.outputs.record_body }}
         with:
@@ -152,7 +152,7 @@ jobs:
 
       - name: Optionally post to dashboard issue
         if: steps.usage.outputs.has_report == 'true' && vars.PLATE_COST_DASHBOARD_ISSUE != ''
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           DASHBOARD_ISSUE: ${{ vars.PLATE_COST_DASHBOARD_ISSUE }}
           TOKENS: ${{ steps.usage.outputs.tokens }}
