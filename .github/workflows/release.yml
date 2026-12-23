@@ -38,7 +38,7 @@ jobs:
           echo '::error::Release tag push requires PLATE_APP_ID and PLATE_APP_PRIVATE_KEY so tag-triggered publishers run without manual dispatch.'
           exit 1
 
-      - uses: actions/create-github-app-token@v1
+      - uses: actions/create-github-app-token@v3
         id: plate-app-token
         if: ${{ env.PLATE_FF_APP_ID != '' && env.PLATE_FF_APP_PRIVATE_KEY != '' }}
         with:
@@ -262,7 +262,7 @@ jobs:
         run: |
           echo '::warning::Release-branch fast-forward was skipped because repository secrets PLATE_APP_ID and PLATE_APP_PRIVATE_KEY are not both configured. On user-owned repositories, branch rulesets often block github-actions from pushing standing release-track branches; configure a GitHub App with Contents (read/write) plus Issues and Pull requests (read/write), install it on this repo, add those secrets, and register the App as an Always-allow bypass actor on the release-branch ruleset (or run a manual admin fast-forward). Organization repositories may instead grant github-actions bypass where policy allows.'
 
-      - uses: actions/create-github-app-token@v1
+      - uses: actions/create-github-app-token@v3
         id: plate-app-token
         if: ${{ env.PLATE_FF_APP_ID != '' && env.PLATE_FF_APP_PRIVATE_KEY != '' }}
         with:
