@@ -87,7 +87,7 @@ def _run_greenfield_bootstrap_apply(repo: str) -> dict[str, bytes]:
         "plate_core.bootstrap.resolve_template_source",
         return_value=(template_root, "bundled"),
     ):
-        run_bootstrap(repo, apply_mode=True, client=client)
+        run_bootstrap(repo, apply_mode=True, client=client, local_root=Path(tempfile.mkdtemp()))
     return git_store.get("tree_paths") or {}
 
 

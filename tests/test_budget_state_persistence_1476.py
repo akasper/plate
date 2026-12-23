@@ -76,6 +76,7 @@ class BudgetPersistence1476Tests(unittest.TestCase):
 
             eng = AutonomyEngine(repo=None)
             eng.budget_base_dir = bdir
+            eng.ledger_base_dir = bdir.parent / "ledger"
             eng.enabled = True
             eng.risk_tolerance = "medium"
             eng._load_durable_spend()
@@ -180,6 +181,7 @@ class BudgetPersistence1476Tests(unittest.TestCase):
             bdir = Path(tmp) / "budget"
             engine = AutonomyEngine(repo=None)
             engine.budget_base_dir = bdir
+            engine.ledger_base_dir = bdir.parent / "ledger"
             engine.risk_tolerance = "medium"
             engine.enabled = True
             engine.autonomy_config = {
@@ -191,6 +193,10 @@ class BudgetPersistence1476Tests(unittest.TestCase):
 
     def test_explicit_zero_daily_cap_honored(self):
         engine = AutonomyEngine(repo=None)
+        self._ledger_tmp = TemporaryDirectory()
+        self.addCleanup(self._ledger_tmp.cleanup)
+        engine.ledger_base_dir = Path(self._ledger_tmp.name)
+        engine.budget_base_dir = Path(self._ledger_tmp.name) / "budget"
         engine.risk_tolerance = "medium"
         engine.enabled = True
         engine.autonomy_config = {
@@ -201,6 +207,10 @@ class BudgetPersistence1476Tests(unittest.TestCase):
 
     def test_unknown_policy_fails_closed(self):
         engine = AutonomyEngine(repo=None)
+        self._ledger_tmp = TemporaryDirectory()
+        self.addCleanup(self._ledger_tmp.cleanup)
+        engine.ledger_base_dir = Path(self._ledger_tmp.name)
+        engine.budget_base_dir = Path(self._ledger_tmp.name) / "budget"
         engine.risk_tolerance = "medium"
         engine.enabled = True
         engine.autonomy_config = {
@@ -219,6 +229,7 @@ class BudgetPersistence1476Tests(unittest.TestCase):
             record_budget_spend(5000, base_dir=bdir, reason="external")
             engine = AutonomyEngine(repo=None, hydrate_durable_spend=False)
             engine.budget_base_dir = bdir
+            engine.ledger_base_dir = bdir.parent / "ledger"
             engine._load_durable_spend()
             engine.risk_tolerance = "medium"
             engine.enabled = True
@@ -241,6 +252,7 @@ class BudgetPersistence1476Tests(unittest.TestCase):
                     barrier.wait(timeout=5)
                     eng = AutonomyEngine(repo=None, hydrate_durable_spend=False)
                     eng.budget_base_dir = bdir
+                    eng.ledger_base_dir = bdir.parent / "ledger"
                     eng._load_durable_spend()
                     eng.risk_tolerance = "medium"
                     eng.enabled = True
@@ -279,6 +291,7 @@ class BudgetPersistence1476Tests(unittest.TestCase):
                 archive_corrupt_spend=True,
             )
             engine.budget_base_dir = bdir
+            engine.ledger_base_dir = bdir.parent / "ledger"
             engine._load_durable_spend()
             engine.risk_tolerance = "medium"
             engine.enabled = True
@@ -334,6 +347,7 @@ class BudgetPersistence1476Tests(unittest.TestCase):
             )
             engine = AutonomyEngine(repo=None, hydrate_durable_spend=False)
             engine.budget_base_dir = bdir
+            engine.ledger_base_dir = bdir.parent / "ledger"
             engine._spend_hydrated_path = str(path.resolve())
             engine._last_reset = yday
             engine._spent_today = 1000
@@ -488,6 +502,10 @@ class BudgetPersistence1476Tests(unittest.TestCase):
 
     def test_run_cycle_no_synthetic_usage_report(self):
         engine = AutonomyEngine(repo=None)
+        self._ledger_tmp = TemporaryDirectory()
+        self.addCleanup(self._ledger_tmp.cleanup)
+        engine.ledger_base_dir = Path(self._ledger_tmp.name)
+        engine.budget_base_dir = Path(self._ledger_tmp.name) / "budget"
         engine.risk_tolerance = "medium"
         engine.enabled = True
         engine.autonomy_config = {
@@ -515,6 +533,7 @@ class BudgetPersistence1476Tests(unittest.TestCase):
             )
             engine = AutonomyEngine(repo=None)
             engine.budget_base_dir = bdir
+            engine.ledger_base_dir = bdir.parent / "ledger"
             engine.risk_tolerance = "medium"
             engine.enabled = True
             engine.autonomy_config = {
