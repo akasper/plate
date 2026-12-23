@@ -28,17 +28,17 @@ Do **not** create adopters from `akasper/plate_template` or copy files manually 
 
 ## 1. Pin install versions
 
-Align **PyPI `plate-core`** with the **`gh-plate` extension** pin (`PLATE_CORE_VERSION` beside the extension). As of this repository’s `pyproject.toml`, the public pin is **0.12.0** (see root `README.md` → Quick Start → Install versions).
+Align **PyPI `plate-core`** with the **`gh-plate` extension** pin (`PLATE_CORE_VERSION` beside the extension). As of this repository’s `pyproject.toml`, the public pin is **0.13.0** (see root `README.md` → Quick Start → Install versions).
 
 ```bash
-pip install -U 'plate-core==0.12.0'
-python3 -c "import plate_core; print(plate_core.__version__)"   # expect 0.12.0
+pip install -U 'plate-core==0.13.0'
+python3 -c "import plate_core; print(plate_core.__version__)"   # expect 0.13.0
 
 gh extension install akasper/gh-plate    # first install
 # gh extension upgrade plate             # later upgrades
 ```
 
-**Pin mismatch symptom:** `gh plate` reports a version lock for an older `plate-core` (for example `0.7.2`) while you installed `0.12.0`. Reinstall the extension and re-run `pip install -U 'plate-core==0.12.0'`. Details: root `README.md`.
+**Pin mismatch symptom:** `gh plate` reports a version lock for an older `plate-core` (for example `0.7.2`) while you installed `0.13.0`. Reinstall the extension and re-run `pip install -U 'plate-core==0.13.0'`. Details: root `README.md`.
 
 **Verify locally (monorepo dev checkout):**
 
@@ -145,7 +145,7 @@ gh plate what-next --json
 Optional agent surface after health is acceptable:
 
 ```bash
-pip install -U 'plate-core==0.12.0'
+pip install -U 'plate-core==0.13.0'
 plate-mcp   # stdio MCP server
 ```
 
