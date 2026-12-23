@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout this repo at the release ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ github.ref }}
@@ -77,7 +77,7 @@ jobs:
           echo "Publishing shim for $VER (bare=$BARE)"
 
       - name: Checkout the thin shim repo (using deploy token with write to the thin repo only)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: akasper/gh-plate
           token: ${{ secrets.THIN_SHIM_DEPLOY_TOKEN }}   # Fine-grained PAT or GitHub App token scoped only to the gh-plate repo, contents:write
