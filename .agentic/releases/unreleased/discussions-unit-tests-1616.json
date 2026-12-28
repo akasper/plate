@@ -1,0 +1,10 @@
+{
+  "slug": "discussions-unit-tests-1616",
+  "change_type": "hardening",
+  "surface": "tests/test_discussions_unit.py",
+  "summary": "Add offline unit tests for plate_core.discussions with a faked gh client.",
+  "migration_impact": "No downstream impact; test-only coverage.",
+  "agent_notes": "Tests patch plate_core.discussions._get_gh and resolve_repo; no network or subprocess is used.",
+  "breaking": false,
+  "links": ["#1616"]
+}
