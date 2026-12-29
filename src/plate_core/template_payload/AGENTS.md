@@ -149,7 +149,7 @@ Every issue must close with a traceable artifact. For most issue types this is a
 | `Epic` | Wiki summary in `docs/wiki/` or epic comment summarizing child outcomes | `Documentation` |
 | `Release` | Aggregated `.agentic/releases/vX.Y.Z/` directory + tag + GitHub Release | `Documentation` |
 
-When GitHub's native closing keyword (`Closes #N`, `Fixes #N`, `Resolves #N`) is present in the PR body and the PR merges to the default branch, GitHub automatically closes the linked issue. Use a closing keyword when the PR should close the issue on merge, and use the Development sidebar when the issue should remain open after the PR lands. `Feedback Response` PRs remain exempt from the issue-link gate. `Task` issues are exempt when they close via the Task completion comment instead.
+When GitHub's native closing keyword (`Closes #N`, `Fixes #N`, `Resolves #N`) is present in the PR body and the PR merges to the default branch, GitHub automatically closes the linked issue. Link the issue the PR actually resolves with a closing keyword or a Development sidebar link; GitHub closes sidebar-linked issues on merge to the default branch too. `Refs #N` and `References #N` are informational only and do not satisfy the issue-link gate. `Feedback Response` PRs remain exempt from the issue-link gate. `Task` issues are exempt when they close via the Task completion comment instead.
 
 ## Merge and feedback gates
 

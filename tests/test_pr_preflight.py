@@ -21,7 +21,7 @@ from plate_core.pr_gates_checks import (
 
 
 class PrPreflightGateTests(unittest.TestCase):
-    def test_refs_only_body_fails_with_exact_fix_line(self):
+    def test_refs_only_body_fix_line_never_suggests_closing_referenced_issue(self):
         failure = check_strict_closing_keyword(
             "Refs #1418\n\nSummary",
             ["Feature"],
@@ -29,10 +29,10 @@ class PrPreflightGateTests(unittest.TestCase):
             repo="plate",
         )
         self.assertIsNotNone(failure)
-        self.assertEqual(
-            failure.message,
-            closing_keyword_fix_message(issue_number=1418),
-        )
+        self.assertEqual(failure.message, closing_keyword_fix_message())
+        self.assertNotIn("1418", failure.message)
+        for expected in ("this PR actually resolves", "Development sidebar", "`no-issue` label"):
+            self.assertIn(expected, failure.message)
 
     def test_passing_feature_slice(self):
         failures = run_preflight_gate_checks(

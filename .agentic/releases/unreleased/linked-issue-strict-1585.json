@@ -1,0 +1,23 @@
+{
+  "slug": "linked-issue-strict-1585",
+  "change_type": "fix",
+  "surface": ".github/workflows/plate-pr-gates.yml (issue links gate) + template payload copy, PR template, and AGENTS.md + gh plate pr preflight",
+  "summary": "Patch-track behavior fix: the linked-issue gate now enforces its documented rule, so a PR body with only `Refs #N` or `References #N` no longer passes. To migrate, add a closing keyword (`Closes`, `Fixes`, or `Resolves #N`) for the issue the PR actually resolves, link that issue in the Development sidebar, or apply the `no-issue` label. Failure messages no longer suggest closing a merely referenced issue.",
+  "migration_impact": "After consumers refresh plate-pr-gates.yml, Feature, Bug, Hardening, and Documentation PRs whose body has only `Refs #N` / `References #N` fail the pr-gates check. Add `Closes #N`, `Fixes #N`, or `Resolves #N` for the issue the PR actually resolves, link that issue in the Development sidebar, or apply the `no-issue` label when the PR resolves no tracked issue. Refs lines may stay alongside any of these.",
+  "migration_guidance": [
+    "1. Run `gh plate import-payload` after upgrading plate-core to refresh `.github/workflows/plate-pr-gates.yml` and the PR template.",
+    "2. In open PRs that have only `Refs #N` / `References #N`, add a closing keyword or Development-sidebar link for the issue the PR actually resolves. Do not turn a reference into a closing keyword unless the PR resolves that issue; GitHub closes sidebar-linked issues on merge to the default branch too.",
+    "3. Apply the `no-issue` label when the PR resolves no tracked issue, for example when it only references an issue that must stay open.",
+    "4. Update any PR-body automation that relied on `Refs #N` to satisfy the gate."
+  ],
+  "agent_notes": "Never rely on `Refs #N` / `References #N` to pass the linked-issue gate, and never convert one to `Closes #N` just to pass it. Name the issue the PR actually resolves, or use `no-issue`. A Development-sidebar link does not keep an issue open: GitHub closes it on merge to the default branch.",
+  "breaking": false,
+  "links": [
+    "#1585",
+    "#1621"
+  ],
+  "verification": [
+    "tests/test_pr_gates_closing.py::TestWorkflowIssueLinkGateExecution",
+    "tests/test_pr_preflight.py::PrPreflightGateTests"
+  ]
+}
