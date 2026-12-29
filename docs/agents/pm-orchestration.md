@@ -16,18 +16,48 @@ Design detail: `docs/design/pm-orchestrator-architecture-and-browser.md`. Quiet 
 
 ## Durable queue locking (#1605)
 
-`queue.json.lock` is an exclusive, non-reentrant file lock. PM queue mutations
-must use one `locked_json` read-modify-write operation for a single assignment;
-callers must not call `_save_queue`, `_load_queue`, or another `locked_json`
-inside the lock body. Load-time migration and healing also run under the lock,
-including conversion of legacy list-format `queue.json` payloads.
+Several processes may use the PM queue at once. `queue.json` is the truth; each
+`ProjectManager` holds a copy that it re-reads before acting.
 
-Dispatch operations follow a two-phase call pattern:
+**Writing the queue**
 
-1. Reload the assignment under `locked_json`, apply the state transition, and
-   persist a unique `dispatch_id`.
-2. Exit the lock, call fleet/loop/external dispatch code, then reopen
-   `locked_json` to reconcile the result.
+- Every write goes through `_queue_txn`, one read-modify-write under
+  `queue.json.lock`. The lock is exclusive and not re-entrant: do not nest
+  transactions, and do not call fleet, loop, or other external code inside one.
+- `_save_queue` writes only what this instance changed. Edits to different fields of
+  one row are combined. If two processes changed the same field, or the row's status
+  has moved on, the version on disk wins.
+- A row removed by another process stays removed. Rows without an `assignment_id`
+  are kept.
+- Save errors are raised, including from `run_cycle` and `tick_delegated_loops`. A
+  queue with the wrong shape is refused for later writes until a repaired file is
+  loaded by a new `ProjectManager`.
+- Legacy list-format queues are converted under the same lock when loaded.
 
-A process that reloads a row with an existing `dispatch_id` must not dispatch
-that assignment again, because the intent is durable before external calls begin.
+**Dispatching an assignment**
+
+Approve & run, checkpoint promotion, and `run_cycle` share these steps:
+
+1. Take the assignment's lock in `.agentic/pm/dispatch_locks/` and hold it to the end.
+   If another process has it, report `in_progress` and dispatch nothing.
+2. In one transaction, move the row to `delegated` and save `dispatch_id`,
+   `dispatch_surfaces`, and `dispatch_state: pending`.
+3. Outside the queue lock, open the fleet handoff and loop or artifact. Each stores
+   the `dispatch_id`.
+4. In a second transaction, save the resulting ids and outcome. If the row was
+   completed, cancelled, or otherwise moved on meanwhile, its status is kept.
+
+| `dispatch_state` | Meaning | Next step |
+|---|---|---|
+| `pending` | Intent saved, outcome not recorded: in flight, crashed, or a fleet/loop error. | Resumed by the next applied `run_cycle` or by Approve & run. |
+| `complete` | Outcome recorded. | Never dispatched again. |
+| `failed` | Delegation failed (row back to `proposed`) or dispatch was blocked (row `blocked`). | Approve & run retries with the same `dispatch_id`. |
+
+**Recovering from a crash**
+
+The operating system releases the assignment lock when its process dies, so a
+`pending` row whose lock is free was abandoned. `reconcile_pending_dispatches` looks
+up the handoff, loop, or artifact by `dispatch_id`, records what exists, and creates
+only what is missing. A resumed retry still replaces blocked or cancelled work. If a store cannot be read, the row stays `pending` rather than
+risk a duplicate. With `risk_tolerance: off`, `run_cycle` holds pending rows that no
+human or checkpoint approved. Paused cycles do not reconcile.

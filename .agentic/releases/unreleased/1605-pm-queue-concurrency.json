@@ -1,0 +1,13 @@
+{
+  "slug": "1605-pm-queue-concurrency",
+  "change_type": "fix",
+  "surface": "plate_core.pm / gh plate pm / plate_pm_* / docs/agents/pm-orchestration.md",
+  "summary": "Stop concurrent PM processes from losing queue updates, and stop crashes from dispatching an assignment twice.",
+  "migration_impact": "No action needed after upgrading plate-core; existing queue.json files keep working. Assignments gain dispatch_state and dispatch_surfaces fields, and lock files appear under .agentic/pm/dispatch_locks/. Python callers of ProjectManager.run_cycle and tick_delegated_loops now receive queue save errors that were previously hidden.",
+  "agent_notes": "An applied plate_pm_run_cycle resumes interrupted dispatches first and lists them under `reconciled`. Approve & run returns ok=false when delegation fails; retry it once the cause is fixed. `in_progress: true` means another process is dispatching that assignment, so do not retry immediately. See docs/agents/pm-orchestration.md.",
+  "breaking": false,
+  "links": [
+    "#1605",
+    "#1623"
+  ]
+}
