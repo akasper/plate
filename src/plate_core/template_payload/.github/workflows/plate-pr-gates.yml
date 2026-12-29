@@ -323,7 +323,7 @@ jobs:
             
             const bodyLinked = new Set();
             const bodyParseRe =
-              /\b(closes?|closed|fixe?s?|fixed|resolve[sd]?|refs?|references?)\s+(?:https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/(\d+)|#(\d+))\b/gi;
+              /\b(closes?|closed|fixe?s?|fixed|resolve[sd]?)\s+(?:https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/(\d+)|#(\d+))\b/gi;
             const repoOwner = context.repo.owner.toLowerCase();
             const repoName = context.repo.repo.toLowerCase();
             let m;
@@ -386,6 +386,8 @@ jobs:
               'Accepted link methods:',
               '- `Closes #N` / `Fixes #N` / `Resolves #N` in the PR body when merge should close the issue',
               '- A GitHub Development sidebar link when the issue should stay open after the PR lands',
+              '',
+              '`Refs #N` and `References #N` are informational references and do not satisfy this gate.',
               '',
               '**This PR is labeled `Feature`, `Bug`, `Hardening`, or `Documentation` and must link at least one issue.**',
               'Use `no-issue` only for true chores, maintenance, or other PRs that intentionally do not resolve tracked work.',

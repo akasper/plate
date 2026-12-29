@@ -19,6 +19,21 @@ from plate_core.pr_gates_contract import (
 
 
 class TestStrictClosingKeywords(unittest.TestCase):
+    def test_refs_only_does_not_match(self):
+        body = "Refs #1585\n"
+        self.assertFalse(body_has_strict_closing_keyword(body))
+        self.assertEqual(parse_strict_closing_issue_numbers(body), [])
+
+    def test_closes_matches(self):
+        body = "Closes #1585\n"
+        self.assertTrue(body_has_strict_closing_keyword(body))
+        self.assertEqual(parse_strict_closing_issue_numbers(body), [1585])
+
+    def test_release_closes_with_refs_passes_strict_parser(self):
+        body = "Closes #1585\n\nRefs #1483\nReferences #1620\n"
+        self.assertTrue(body_has_strict_closing_keyword(body))
+        self.assertEqual(parse_strict_closing_issue_numbers(body), [1585])
+
     def test_fixes_three_race_conditions_does_not_match(self):
         body = "This PR fixes 3 race conditions in the gate runner."
         self.assertFalse(body_has_strict_closing_keyword(body))
@@ -92,6 +107,17 @@ class TestStrictClosingKeywords(unittest.TestCase):
 
 
 class TestWorkflowContracts1231(unittest.TestCase):
+    def test_refs_and_references_are_not_accepted_by_workflow(self):
+        repo_path, payload_path = workflow_paths()
+        for path in (repo_path, payload_path):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("|refs?|references?", text, msg=f"{path}: loose body regex still accepts Refs")
+            self.assertIn(
+                "`Refs #N` and `References #N` are informational references and do not satisfy this gate.",
+                text,
+                msg=f"{path}: missing strict gate failure text",
+            )
+
     def test_committed_workflows_satisfy_1231_contracts(self):
         repo_path, payload_path = workflow_paths()
         for path in (repo_path, payload_path):
