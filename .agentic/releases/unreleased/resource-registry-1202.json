@@ -1,0 +1,12 @@
+{
+  "slug": "resource-registry-1202",
+  "change_type": "feature",
+  "surface": "template payload and plate_core resource registry",
+  "summary": "Adds a validated, attributed outside-resource registry with the loopyhop reference entries.",
+  "migration_impact": "Adopting repositories receive .agentic/resources/registry.json and can use plate_core.resource_registry to validate it.",
+  "agent_notes": "Consult the payload registry for outside references; do not install listed resources or infer unconfirmed licenses.",
+  "breaking": false,
+  "links": [
+    "#1202"
+  ]
+}

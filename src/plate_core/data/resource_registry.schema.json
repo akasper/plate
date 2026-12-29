@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/akasper/plate/resource_registry.schema.json",
+  "title": "PLATE outside resource registry",
+  "type": "object",
+  "required": ["schema_version", "resources"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "resources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "url", "maker", "license", "good_for", "module_tags", "vetted"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "url": {"type": "string", "pattern": "^https?://[^[:space:]@]+$"},
+          "maker": {"type": "string", "minLength": 1},
+          "license": {"type": "string", "minLength": 1},
+          "good_for": {"type": "string", "minLength": 1},
+          "module_tags": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "vetted": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  }
+}

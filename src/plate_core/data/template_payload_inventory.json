@@ -40,6 +40,10 @@
       "classification": "copy_to_downstream"
     },
     {
+      "path": ".agentic/resources/registry.json",
+      "classification": "copy_to_downstream"
+    },
+    {
       "path": ".agentic/skills.yml",
       "classification": "copy_to_downstream"
     },

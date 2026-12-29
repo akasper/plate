@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "resources": [
+    {
+      "name": "Gameplay Atlas",
+      "url": "https://gameplayatlas.loopyhop.com/",
+      "maker": "loopyhop.com",
+      "license": "unconfirmed",
+      "good_for": "Reference for game mechanics, systems, and gameplay patterns.",
+      "module_tags": [
+        "game-design",
+        "gameplay",
+        "reference"
+      ],
+      "vetted": "2026-12-29"
+    },
+    {
+      "name": "Game Art Style",
+      "url": "https://gameartstyle.loopyhop.com/",
+      "maker": "loopyhop.com",
+      "license": "unconfirmed",
+      "good_for": "Reference for game art direction, visual style, and presentation.",
+      "module_tags": [
+        "art",
+        "game-design",
+        "reference"
+      ],
+      "vetted": "2026-12-29"
+    }
+  ]
+}
