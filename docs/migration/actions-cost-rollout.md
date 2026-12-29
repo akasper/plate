@@ -66,6 +66,10 @@ On a typical PR synchronize event, GitHub previously scheduled **six** billable 
 
 In the **template payload** `plate-pr-gates.yml`, the main-source, release-window, and reviewer-model steps try `src/plate_core`, an existing install, then `pip install plate-core==<pin>`. If the runtime is still missing, those **enforcing** steps **fail the job** (`::error` + non-zero exit). Set repository variable **`PLATE_GATES_RUNTIME_UNAVAILABLE=warn`** only when you explicitly accept a warning and a green check instead of enforcement (the step logs that it was downgraded). The post-merge **mark-implemented** job remains warn-only because it is a side effect, not a merge gate.
 
+### Reviewer-model gate enforcement (#1578)
+
+The reviewer-model step in both the repo and template payload `plate-pr-gates.yml` passes `--enforce`: a PR **fails** when the **Agent review models** table lacks an **Author model** or **Reviewer model** value, or when both name the same model. Add the table from `.github/PULL_REQUEST_TEMPLATE.md` to open PRs before adopting the regenerated workflow. Set repository variable **`PLATE_REVIEWER_MODEL_GATE=warn`** to fall back to warnings (the step logs that it was downgraded); any other value enforces. This is separate from `PLATE_GATES_RUNTIME_UNAVAILABLE`, which only covers a missing plate-core runtime.
+
 ## Related PLATE artifacts
 
 - Migration fragment: `.agentic/releases/unreleased/actions-cost-controls.json`

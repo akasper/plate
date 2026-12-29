@@ -191,26 +191,6 @@ jobs:
               return out.join('').replace(/<!--[\s\S]*?-->/g, '');
             }
             
-            function bodyHasStrictClosingKeyword(body, owner, repo) {
-              const cleaned = stripClosingScanText(body);
-              const re =
-                /\b(closes?|closed|fixe?s?|fixed|resolve[sd]?)\s+(?:https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/(\d+)|#(\d+))\b/gi;
-              const ownerL = owner.toLowerCase();
-              const repoL = repo.toLowerCase();
-              let m;
-              while ((m = re.exec(cleaned)) !== null) {
-                const urlOwner = m[2];
-                const urlRepo = m[3];
-                if (urlOwner && urlRepo) {
-                  if (urlOwner.toLowerCase() !== ownerL || urlRepo.toLowerCase() !== repoL) {
-                    continue;
-                  }
-                }
-                return true;
-              }
-              return false;
-            }
-            
             if (!pullRequest) {
               core.info('No pull request payload found.');
               return;
@@ -223,11 +203,6 @@ jobs:
             }
             
             const body = stripClosingScanText(rawBody);
-            const hasClosingKeyword = bodyHasStrictClosingKeyword(
-              rawBody,
-              context.repo.owner,
-              context.repo.repo
-            );
             const requiresIssue = labels.some((l) => ['Feature', 'Bug', 'Documentation', 'Hardening'].includes(l));
             
             if (!requiresIssue) {
@@ -323,7 +298,7 @@ jobs:
             
             const bodyLinked = new Set();
             const bodyParseRe =
-              /\b(closes?|closed|fixe?s?|fixed|resolve[sd]?|refs?|references?)\s+(?:https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/(\d+)|#(\d+))\b/gi;
+              /\b(closes?|closed|fixe?s?|fixed|resolve[sd]?)\s+(?:https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/(\d+)|#(\d+))\b/gi;
             const repoOwner = context.repo.owner.toLowerCase();
             const repoName = context.repo.repo.toLowerCase();
             let m;
@@ -341,15 +316,15 @@ jobs:
             
             const linkedIssueNumbers = new Set([...sidebarLinked, ...bodyLinked]);
             
-            if (hasClosingKeyword || linkedIssueNumbers.size > 0) {
-              if (linkedIssueNumbers.size > 0) {
-                core.info(`Development sidebar or closing-reference issues found: ${Array.from(linkedIssueNumbers).join(', ')}`);
-              }
+            if (linkedIssueNumbers.size > 0) {
+              core.info(`Development sidebar or closing-reference issues found: ${Array.from(linkedIssueNumbers).join(', ')}`);
               core.info('Issue link requirement satisfied.');
               return;
             }
             
-            let fixLine = 'Add "Closes #N" to the PR body (replace N with the issue this PR resolves).';
+            let fixLine =
+              'Add a closing keyword (`Closes #N`, `Fixes #N`, or `Resolves #N`) to the PR body, where #N is the issue this PR actually resolves; ' +
+              '`Refs` / `References` do not count. Otherwise link that issue in the Development sidebar, or apply the `no-issue` label if this PR resolves no tracked issue.';
             try {
               const { execFileSync } = require('child_process');
               const workspace = process.env.GITHUB_WORKSPACE || '.';
@@ -384,8 +359,10 @@ jobs:
               'PLATE requires `Feature`, `Bug`, `Hardening`, and issue-driven `Documentation` PRs to link at least one tracked issue.',
               '',
               'Accepted link methods:',
-              '- `Closes #N` / `Fixes #N` / `Resolves #N` in the PR body when merge should close the issue',
-              '- A GitHub Development sidebar link when the issue should stay open after the PR lands',
+              '- `Closes #N` / `Fixes #N` / `Resolves #N` in the PR body, naming the issue this PR actually resolves',
+              '- A GitHub Development sidebar link to the issue this PR resolves (GitHub also closes sidebar-linked issues when the PR merges to the default branch)',
+              '',
+              '`Refs #N` and `References #N` are informational references and do not satisfy this gate. Do not change them to closing keywords unless this PR resolves that issue.',
               '',
               '**This PR is labeled `Feature`, `Bug`, `Hardening`, or `Documentation` and must link at least one issue.**',
               'Use `no-issue` only for true chores, maintenance, or other PRs that intentionally do not resolve tracked work.',
@@ -435,13 +412,19 @@ jobs:
           github.event_name == 'pull_request_review_comment'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATE_REVIEWER_MODEL_GATE: ${{ vars.PLATE_REVIEWER_MODEL_GATE }}
         run: |
           # pr-gates failure marker: Reviewer model must differ from author model
           set -euo pipefail
           export PYTHONPATH="${GITHUB_WORKSPACE}/src"
           pr_number="${{ github.event.pull_request.number }}"
           body="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}" --jq .body)"
-          printf '%s' "${body}" | python3 -m plate_core.pr_reviewer_model_gate --stdin
+          enforce_flag="--enforce"
+          if [ "${PLATE_REVIEWER_MODEL_GATE:-}" = "warn" ]; then
+            echo "::warning title=Reviewer model (warn-only)::gate downgraded by PLATE_REVIEWER_MODEL_GATE=warn."
+            enforce_flag=""
+          fi
+          printf '%s' "${body}" | python3 -m plate_core.pr_reviewer_model_gate --stdin ${enforce_flag}
 
       - name: Gate — Feature release fragment (labels)
         if: |

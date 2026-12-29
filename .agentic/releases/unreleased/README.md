@@ -10,7 +10,9 @@ Both sources are aggregated identically when `cut_release.py` runs.
 ## Fragment contract
 
 **When to author a fragment:**
-Create a fragment for any Feature, Hardening, or Epic PR that changes PLATE process, templates,
+Every Feature and Hardening PR needs a fragment under `.agentic/releases/unreleased/<slug>.json`.
+A Feature PR that belongs to a named epic may use the `epic-<NNN>-<slug>/` directory instead;
+a Hardening PR may not. Epic PRs need a fragment when they change PLATE process, templates,
 agent surfaces, or tooling. Skip for pure documentation fixes or chores that don't affect
 downstream repos.
 

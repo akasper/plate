@@ -359,6 +359,14 @@ RELEASE_WINDOW_TEMPLATE = """
           fi
 """
 
+# Unquoted ${enforce_flag} expands to no argument when the gate is downgraded.
+REVIEWER_MODEL_ENFORCE_FLAG = """\
+          enforce_flag="--enforce"
+          if [ "${PLATE_REVIEWER_MODEL_GATE:-}" = "warn" ]; then
+            echo "::warning title=Reviewer model (warn-only)::gate downgraded by PLATE_REVIEWER_MODEL_GATE=warn."
+            enforce_flag=""
+          fi"""
+
 REVIEWER_MODEL_PLATE = """
       - name: Gate — reviewer model
         if: |
@@ -367,13 +375,15 @@ REVIEWER_MODEL_PLATE = """
           github.event_name == 'pull_request_review_comment'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATE_REVIEWER_MODEL_GATE: ${{ vars.PLATE_REVIEWER_MODEL_GATE }}
         run: |
           # pr-gates failure marker: Reviewer model must differ from author model
           set -euo pipefail
           export PYTHONPATH="${GITHUB_WORKSPACE}/src"
           pr_number="${{ github.event.pull_request.number }}"
           body="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}" --jq .body)"
-          printf '%s' "${body}" | python3 -m plate_core.pr_reviewer_model_gate --stdin
+@@REVIEWER_MODEL_ENFORCE_FLAG@@
+          printf '%s' "${body}" | python3 -m plate_core.pr_reviewer_model_gate --stdin ${enforce_flag}
 """
 
 FEATURE_FRAGMENT_PLATE = """
@@ -442,14 +452,16 @@ REVIEWER_MODEL_TEMPLATE = """
           github.event_name == 'pull_request_review_comment'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATE_REVIEWER_MODEL_GATE: ${{ vars.PLATE_REVIEWER_MODEL_GATE }}
           PLATE_GATES_RUNTIME_UNAVAILABLE: ${{ vars.PLATE_GATES_RUNTIME_UNAVAILABLE }}
         run: |
           # pr-gates failure marker: Reviewer model must differ from author model
           set -euo pipefail
           pr_number="${{ github.event.pull_request.number }}"
           body="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}" --jq .body)"
+@@REVIEWER_MODEL_ENFORCE_FLAG@@
           run_reviewer_model_gate() {
-            printf '%s' "${body}" | python3 -m plate_core.pr_reviewer_model_gate --stdin
+            printf '%s' "${body}" | python3 -m plate_core.pr_reviewer_model_gate --stdin ${enforce_flag}
           }
           if [ -d "${GITHUB_WORKSPACE}/src/plate_core" ]; then
             export PYTHONPATH="${GITHUB_WORKSPACE}/src"
@@ -601,6 +613,9 @@ def build(variant: str) -> str:
     body = body.replace("@@TITLE_SCRIPT@@", title_script)
     body = body.replace("@@ISSUE_LINK_SCRIPT@@", issue_link_script)
     body = body.replace("@@MAIN_SOURCE_RUN@@", main_source_run.lstrip("\n").rstrip())
+    reviewer_run = reviewer_run.replace(
+        "@@REVIEWER_MODEL_ENFORCE_FLAG@@", REVIEWER_MODEL_ENFORCE_FLAG
+    )
     body = body.replace("@@REVIEWER_MODEL_RUN@@", reviewer_run.lstrip("\n").rstrip())
     body = body.replace("@@FEATURE_LABELS_SCRIPT@@", feature_labels_script)
     body = body.replace("@@FEATURE_FRAGMENT_RUN@@", feature_fragment_run.lstrip("\n").rstrip())

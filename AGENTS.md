@@ -53,7 +53,7 @@ Follow the loop that matches the issue type.
 | 3 | Add or update tests before or alongside implementation. |
 | 4 | Implement the smallest coherent change that satisfies the issue. |
 | 5 | Update per-feature change files in `.agentic/releases/` to describe implemented behavior and verification evidence. |
-| 6 | Add or update `.agentic/releases/` when the change affects PLATE process or templates. |
+| 6 | Add a release fragment. Every Feature and Hardening PR needs a fragment under `.agentic/releases/unreleased/<slug>.json`. |
 | 7 | Determine the correct base branch using `gh plate release status` (or by inspecting any Major/Minor/Patch label on the issue — see [branch-model-and-ceremonies.md](agents/branch-model-and-ceremonies.md)). For repositories on the legacy single-`release` model (the current state of this repo), target `release`. For multi-track, target the matching `release-major` / `release-minor` / `release-patch`. Open a PR labeled `Feature` **targeting that base branch** (`--base <base>` or equivalent in `gh pr create`, where <base> comes from the status command) with `Closes #N` in the body. Complete the PR template. When using GitHub CLI, apply the type label in the `gh pr create` command itself rather than relying on a later edit step. Prefer `gh plate pr create …` or run `gh plate pr preflight` before `gh pr create` so plate-pr-gates and labels checks fail locally first (#1418). |
 | 8 | After the PR is green (including feedback-resolution for agent threads), wait for human review/approval (at minimum one `Approved` review or explicit human merge). Do not self-merge. Use `need:human-review` for escalation. See authority table, [autopilot-doctrine.md](agents/autopilot-doctrine.md), and [autonomous-mode.md](agents/autonomous-mode.md). |
 | 9 | Leave wiki-sync, release-note, and audit evidence for the human reviewer and post-merge workflows. |
@@ -159,7 +159,7 @@ Every issue must close with a traceable artifact. For most issue types this is a
 | `Epic` | Wiki summary in `docs/wiki/` or epic comment summarizing child outcomes | `Documentation` |
 | `Release` | Aggregated `.agentic/releases/vX.Y.Z/` directory + tag + GitHub Release | `Documentation` |
 
-When GitHub's native closing keyword (`Closes #N`, `Fixes #N`, `Resolves #N`) is present in the PR body and the PR merges to the default branch, GitHub automatically closes the linked issue. **Always include a closing keyword in the PR body** when a PR is the intended closure path. This is enforced by `.github/workflows/pr-issue-link-check.yml` (warning gate). `Task` issues are exempt when they close via the Task completion comment instead.
+When GitHub's native closing keyword (`Closes #N`, `Fixes #N`, `Resolves #N`) is present in the PR body and the PR merges to the default branch, GitHub automatically closes the linked issue. **Always include a closing keyword in the PR body** when the PR is the intended closure path. This is enforced by `.github/workflows/plate-pr-gates.yml`. A Development sidebar link also satisfies the gate. `Refs #N` and `References #N` are informational only and do not satisfy it. `Task` issues are exempt when they close via the Task completion comment instead.
 
 Before closing any issue through an agent-run implementation or answer flow, post a final comment that includes a structured usage block:
 
