@@ -355,9 +355,9 @@ def validate_closing_keyword_parsing_contract(text: str) -> list[str]:
     errors: list[str] = []
     if "stripClosingScanText" not in text:
         errors.append("missing stripClosingScanText helper for closing-keyword scans")
-    if "bodyHasStrictClosingKeyword" not in text:
+    if "bodyParseRe" not in text:
         errors.append(
-            "issue-link gate must validate closing keywords with bodyHasStrictClosingKeyword "
+            "issue-link gate must validate closing keywords with bodyParseRe "
             "(owner/repo URLs, not loose github.com/.../issues/ pattern)"
         )
     if _LOOSE_MARK_CLOSING.search(text):
