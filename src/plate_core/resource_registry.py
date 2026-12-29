@@ -113,7 +113,7 @@ def is_valid_resource_registry(data: object) -> bool:
 def load_resource_registry(path: str | Path | None = None) -> dict[str, Any]:
     """Load and validate a registry JSON file."""
     if path is None:
-        path = Path(__file__).resolve().parent / "template_payload" / ".agentic" / "resources" / "registry.json"
+        path = Path(__file__).resolve().parent / "template_payload" / ".agentic" / "references" / "registry.json"
     registry_path = Path(path)
     try:
         data = json.loads(registry_path.read_text(encoding="utf-8"))

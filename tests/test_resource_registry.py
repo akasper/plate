@@ -52,6 +52,11 @@ class ResourceRegistryTests(unittest.TestCase):
                 with self.assertRaises(ResourceRegistryError):
                     validate_resource_registry(registry)
 
+    def registry_with_url(self, url):
+        registry = copy.deepcopy(VALID_REGISTRY)
+        registry["resources"][0]["url"] = url
+        return registry
+
     def assert_invalid(self, registry, message):
         with self.assertRaisesRegex(ResourceRegistryError, message):
             validate_resource_registry(registry)
@@ -112,9 +117,14 @@ class ResourceRegistryTests(unittest.TestCase):
             with self.subTest(name=entry["name"]):
                 self.assertRegex(entry["url"], url_pattern)
                 self.assertRegex(entry["vetted"], date["pattern"])
-        for url in ("ftp://example.com", "https://", "https://user@example.com", "https://example.com/a b"):
+        for url in ("ftp://example.com", "https://", "https://?q=1", "https://#top", "https://user@example.com", "https://example.com/a b"):
             with self.subTest(url=url):
                 self.assertIsNone(re.search(url_pattern, url))
+                self.assertFalse(is_valid_resource_registry(self.registry_with_url(url)))
+        for url in ("https://example.com?q=1", "https://example.com#top", "http://example.com:8080/a?b#c", "https://example.com/@user"):
+            with self.subTest(url=url):
+                self.assertRegex(url, url_pattern)
+                validate_resource_registry(self.registry_with_url(url))
         for vetted in ("20240229", "2024-W09-4", "2024-13-01", "2024-02-32", "soon"):
             with self.subTest(vetted=vetted):
                 self.assertIsNone(re.search(date["pattern"], vetted))

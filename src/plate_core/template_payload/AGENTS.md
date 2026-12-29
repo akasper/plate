@@ -27,7 +27,7 @@ These pages hold the full rule text moved out of the always-loaded core. Open by
 | [branch-model-and-ceremonies.md](agents/branch-model-and-ceremonies.md) | Release branches and ceremonies (plate-core reference). |
 | [pr-feedback-and-babysit.md](agents/pr-feedback-and-babysit.md) | Full PR-green babysit loop (plate-core reference). |
 
-Vetted outside references live in `.agentic/resources/registry.json`; this is not the assignable agent-endpoint `registry.yml` proposed in akasper/plate#1337.
+Vetted outside references live in `.agentic/references/registry.json`; this is not the assignable agent-endpoint `registry.yml` proposed in akasper/plate#1337.
 
 ## Authority Model
 

@@ -20,7 +20,7 @@
         "additionalProperties": false,
         "properties": {
           "name": {"type": "string", "minLength": 1},
-          "url": {"type": "string", "pattern": "^https?://[^\\s@]+$"},
+          "url": {"type": "string", "pattern": "^https?://[^\\s@/?#]+([/?#]\\S*)?$"},
           "maker": {"type": "string", "minLength": 1},
           "license": {"type": "string", "minLength": 1},
           "good_for": {"type": "string", "minLength": 1},
