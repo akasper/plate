@@ -187,7 +187,6 @@ def _acquire_file_lock(lock_path: Path, *, timeout_sec: float) -> Iterator[Any]:
                     break
                 except OSError:
                     if time.monotonic() >= deadline:
-                        fh.close()
                         raise TimeoutError(
                             f"timed out waiting for lock on {lock_path} after {timeout_sec}s"
                         )
@@ -215,7 +214,6 @@ def _acquire_file_lock(lock_path: Path, *, timeout_sec: float) -> Iterator[Any]:
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
-                        fh.close()
                         raise TimeoutError(
                             f"timed out waiting for lock on {lock_path} after {timeout_sec}s"
                         )
@@ -278,11 +276,18 @@ def load_strict(path: Path | str) -> Any:
 
 
 @contextmanager
-def file_lock(path: Path | str) -> Iterator[None]:
-    """Exclusive lock adjacent to ``path`` without creating the target file."""
+def file_lock(
+    path: Path | str,
+    *,
+    timeout_sec: float = LOCK_WAIT_TIMEOUT_SEC,
+) -> Iterator[None]:
+    """Exclusive lock adjacent to ``path`` without creating the target file.
+
+    ``timeout_sec=0`` tries once and raises ``TimeoutError`` if the lock is held.
+    """
     target = Path(path)
     lock_path = target.with_suffix(target.suffix + ".lock")
-    with _lockfile(lock_path):
+    with _lockfile(lock_path, timeout_sec=timeout_sec):
         yield
 
 
@@ -293,6 +298,7 @@ def locked_json(
     missing_factory: Callable[[], dict[str, Any]] | None = None,
     persist: list[bool] | None = None,
     lock_timeout_sec: float = LOCK_WAIT_TIMEOUT_SEC,
+    payload_adapter: Callable[[Any], dict[str, Any]] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Load (or create) a JSON object under an exclusive lock, then atomically persist."""
     target = Path(path)
@@ -307,10 +313,19 @@ def locked_json(
 
         if target.exists():
             payload = load_strict(target)
-            if not isinstance(payload, dict):
+            if payload_adapter is not None:
+                try:
+                    data = payload_adapter(payload)
+                except Exception as exc:
+                    _mark_corrupt(target)
+                    if isinstance(exc, CorruptStateError):
+                        raise
+                    raise CorruptStateError(str(exc)) from exc
+            elif not isinstance(payload, dict):
                 _mark_corrupt(target)
                 raise CorruptStateError(f"expected JSON object at {target}")
-            data: dict[str, Any] = payload
+            else:
+                data = payload
         else:
             data = missing_factory() if missing_factory is not None else {}
             if not isinstance(data, dict):

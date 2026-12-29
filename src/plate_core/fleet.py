@@ -995,6 +995,21 @@ def list_handoffs(
     )
 
 
+def find_handoff_by_dispatch_id(
+    dispatch_id: str,
+    *,
+    include_cancelled: bool = True,
+    base_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """Newest handoff created for a PM ``dispatch_id`` (#1605); raises on a corrupt store."""
+    for h in reversed(_load(base_dir)["handoffs"]):
+        if (h.get("context") or {}).get("dispatch_id") != dispatch_id:
+            continue
+        if include_cancelled or h.get("status") != "cancelled":
+            return h
+    return None
+
+
 def _filter_handoffs(
     rows: list[dict[str, Any]],
     *,
@@ -1498,6 +1513,11 @@ def handoff_from_pm_assignment(
             "pm_assignment_id": assignment.get("assignment_id"),
             "work_type": assignment.get("work_type"),
             "pm_agent_id": agent,
+            **(
+                {"dispatch_id": assignment["dispatch_id"]}
+                if assignment.get("dispatch_id")
+                else {}
+            ),
         },
         base_dir=base_dir,
         record_ledger=record_ledger,

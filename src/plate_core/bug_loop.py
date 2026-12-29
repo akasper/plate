@@ -377,6 +377,7 @@ def start_bug_loop(
     budget_base_dir: Path | None = None,
     base_dir: Path | None = None,
     record_ledger: bool = True,
+    dispatch_id: str | None = None,
 ) -> dict[str, Any]:
     """Start a durable bug resolution run at plan (or babysit if PR already exists).
 
@@ -384,6 +385,7 @@ def start_bug_loop(
     hydrate remaining tokens from durable #634 budget snapshot (same rails as feature_loop).
     When ``base_dir`` is set and ``budget_base_dir`` is omitted, hydrate/charge under
     ``base_dir/budget`` so tests and isolated runs do not touch operator spend.
+    ``dispatch_id`` is stored in run metadata for ``find_bug_loop_by_dispatch_id``.
     """
     if budget_base_dir is None and base_dir is not None:
         budget_base_dir = Path(base_dir) / "budget"
@@ -470,6 +472,7 @@ def start_bug_loop(
                     else "none"
                 )
             ),
+            **({"dispatch_id": dispatch_id} if dispatch_id else {}),
         },
     )
     try:
@@ -534,6 +537,29 @@ def start_bug_loop(
         except Exception:
             pass
     return out
+
+
+def find_bug_loop_by_dispatch_id(
+    dispatch_id: str,
+    *,
+    include_inactive: bool = True,
+    base_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """Newest run started for a PM ``dispatch_id`` (#1605).
+
+    Raises ``CorruptStateError`` when the store is unreadable, so callers never
+    mistake "cannot tell" for "not dispatched". ``include_inactive=False`` skips
+    blocked and cancelled runs.
+    """
+    data = _load(base_dir)
+    if data.get(STORE_ERROR_KEY):
+        raise CorruptStateError(str(data[STORE_ERROR_KEY]))
+    for run in reversed(data["runs"]):
+        if (run.get("metadata") or {}).get("dispatch_id") != dispatch_id:
+            continue
+        if include_inactive or run.get("status") not in ("blocked", "cancelled"):
+            return run
+    return None
 
 
 def get_bug_loop(run_id: str, *, base_dir: Path | None = None) -> dict[str, Any] | None:

@@ -17,17 +17,26 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import uuid
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .state_store import (
     CorruptStateError,
     IllegalTransition,
     Machine,
+    _mark_corrupt,
     assert_terminal_states_have_no_outgoing,
+    atomic_write_json,
+    clear_save_refusal,
+    file_lock,
     load_strict,
     locked_json,
 )
@@ -35,6 +44,7 @@ from .state_store import (
 PM_DIR = Path(".agentic/pm")
 QUEUE_FILE = "queue.json"
 LAST_CYCLE_FILE = "last_cycle.json"
+DISPATCH_LOCK_DIR = "dispatch_locks"
 MARKER_BEGIN = "<!-- PLATE-PM-CYCLE:BEGIN -->"
 MARKER_END = "<!-- PLATE-PM-CYCLE:END -->"
 
@@ -669,6 +679,7 @@ def dispatch_loop_from_assignment(
     )
     labels = list(asg.get("labels") or (asg.get("packet") or {}).get("labels") or [])
     issue_n = _issue_number_from_assignment(asg)
+    dispatch_id = str(asg.get("dispatch_id") or "") or None
 
     if work_type in ("implement", "feature", "refactor"):
         from .feature_loop import start_feature_loop
@@ -689,6 +700,7 @@ def dispatch_loop_from_assignment(
             budget_base_dir=budget_base_dir,
             base_dir=feature_loop_base_dir,
             record_ledger=record_ledger,
+            dispatch_id=dispatch_id,
         )
         run = out.get("run") or {}
         return {
@@ -716,6 +728,7 @@ def dispatch_loop_from_assignment(
             budget_base_dir=budget_base_dir,
             base_dir=bug_loop_base_dir,
             record_ledger=record_ledger,
+            dispatch_id=dispatch_id,
         )
         run = out.get("run") or {}
         return {
@@ -756,6 +769,7 @@ def dispatch_loop_from_assignment(
             base_dir=artifact_base_dir,
             budget_remaining=budget_remaining,
             use_live_budget=budget_remaining is None,
+            dispatch_id=dispatch_id,
         )
         if out.get("blocked") or out.get("reason") == "budget":
             return {
@@ -950,6 +964,142 @@ def _ledger_pm(
         pass
 
 
+_MISSING = object()
+
+# Everything an external dispatch may add to a row. ``_record_dispatch`` copies only
+# these, so a concurrent edit to any other field survives.
+_DISPATCH_ROW_KEYS = (
+    "fleet_handoff_id",
+    "loop_run_id",
+    "loop_kind",
+    "risk_tolerance",
+)
+_DISPATCH_RESULT_PACKET_KEYS = (
+    "fleet_handoff_id",
+    "fleet_checkpoint_id",
+    "loop_run_id",
+    "loop_kind",
+    "loop_stage",
+    "loop_skip",
+    "artifact_proposal_id",
+    "artifact_ask_user_question",
+)
+_DISPATCH_ERROR_PACKET_KEYS = (
+    "delegation_error",
+    "fleet_block",
+    "fleet_error",
+    "loop_block",
+    "loop_error",
+)
+
+
+def _json_copy(value: Any) -> Any:
+    """Copy as it would read back from disk (tuples become lists, keys strings)."""
+    return json.loads(json.dumps(value))
+
+
+def _row_id(row: Any) -> str:
+    return str(row.get("assignment_id") or "") if isinstance(row, dict) else ""
+
+
+def _merge_changed_fields(
+    disk: dict[str, Any], base: dict[str, Any], mine: dict[str, Any]
+) -> None:
+    """Apply only ``base`` → ``mine`` edits to ``disk``; disk wins a field conflict."""
+    for key in {*base, *mine}:
+        was, now, cur = (d.get(key, _MISSING) for d in (base, mine, disk))
+        if now == was:
+            continue
+        if all(isinstance(v, dict) for v in (was, now, cur)):
+            _merge_changed_fields(cur, was, now)
+        elif cur == was:
+            if now is _MISSING:
+                disk.pop(key, None)
+            else:
+                disk[key] = now
+
+
+def pm_dispatch_pending(asg: dict[str, Any]) -> bool:
+    """True when dispatch intent is durable but its outcome was never recorded (#1605)."""
+    if asg.get("status") != "delegated" or not asg.get("dispatch_id"):
+        return False
+    state = asg.get("dispatch_state")
+    if state:
+        return state == "pending"
+    pkt = asg.get("packet") if isinstance(asg.get("packet"), dict) else {}
+    return not any(
+        asg.get(k) or pkt.get(k) for k in ("fleet_handoff_id", "loop_run_id")
+    )
+
+
+def find_dispatched_loop(
+    asg: dict[str, Any],
+    *,
+    include_inactive: bool = True,
+    feature_loop_base_dir: Path | None = None,
+    bug_loop_base_dir: Path | None = None,
+    artifact_base_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """Loop or artifact already started for ``asg["dispatch_id"]``.
+
+    Same shape as ``dispatch_loop_from_assignment``. Raises when the store cannot be
+    read: "unknown" must never be treated as "not dispatched".
+    """
+    did = str(asg.get("dispatch_id") or "")
+    work_type = str(asg.get("work_type") or "").lower()
+    if not did:
+        return None
+    if work_type in ("implement", "feature", "refactor"):
+        from .feature_loop import find_feature_loop_by_dispatch_id
+
+        kind = "feature"
+        run = find_feature_loop_by_dispatch_id(
+            did, include_inactive=include_inactive, base_dir=feature_loop_base_dir
+        )
+    elif work_type in ("bugfix", "bug"):
+        from .bug_loop import find_bug_loop_by_dispatch_id
+
+        kind = "bug"
+        run = find_bug_loop_by_dispatch_id(
+            did, include_inactive=include_inactive, base_dir=bug_loop_base_dir
+        )
+    elif work_type in ("design", "research"):
+        from .design_research_approval import find_proposal_by_dispatch_id
+
+        prop = find_proposal_by_dispatch_id(did, base_dir=artifact_base_dir)
+        if not prop:
+            return None
+        if not include_inactive and prop.get("status") in (
+            "rejected",
+            "reject",
+            "cancelled",
+        ):
+            return None
+        return {
+            "ok": True,
+            "loop_kind": "artifact",
+            "run_id": prop.get("id"),
+            "stage": prop.get("status") or "pending",
+            "blocked": False,
+            "ask_user_question": prop.get("ask_user_question"),
+            "recovered": True,
+        }
+    else:
+        return None
+    if not run:
+        return None
+    blocked = run.get("status") == "blocked"
+    return {
+        "ok": not blocked,
+        "loop_kind": kind,
+        "run_id": run.get("id"),
+        "stage": run.get("stage"),
+        "blocked": blocked,
+        "error": "recovered loop run is blocked" if blocked else None,
+        "recovered": True,
+    }
+
+
 class ProjectManager:
     """Budget-aware orchestrator cycle runner with durable assignment queue."""
 
@@ -976,7 +1126,13 @@ class ProjectManager:
         self.budget_base_dir = budget_base_dir
         self.dispatch_fleet = dispatch_fleet
         self.dispatch_loops = dispatch_loops
-        self._assignments: list[dict[str, Any]] = self._load_queue()
+        self._txn_lock = threading.RLock()
+        # Row contents as last read from or written to disk, by assignment id.
+        self._baseline: dict[str, dict[str, Any]] = {}
+        # The same for rows without an assignment id, paired with their row object.
+        self._anonymous: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        self._assignments: list[dict[str, Any]] = []
+        self._adopt(self._load_queue())
 
     def _queue_path(self) -> Path:
         return _ensure_pm_dir(self.state_dir) / QUEUE_FILE
@@ -984,52 +1140,485 @@ class ProjectManager:
     def _load_queue(self) -> list[dict[str, Any]]:
         path = _ensure_pm_dir(self.state_dir) / QUEUE_FILE
         if not path.exists():
+            clear_save_refusal(path)
             return []
         try:
-            data = load_strict(path)
+            # queue.json.lock is exclusive and not re-entrant. Load, migrate,
+            # and heal the payload while holding this lock; never use a separate
+            # unlocked load_strict/read followed by locked_json.
+            with file_lock(path):
+                data = load_strict(path)
+                if isinstance(data, list):
+                    data = {"updated_at": _now(), "assignments": data}
+                    atomic_write_json(path, data)
+                elif not isinstance(data, dict):
+                    _mark_corrupt(path)
+                    raise CorruptStateError(f"expected PM queue object or legacy list at {path}")
+                clear_save_refusal(path)
+                rows = data.get("assignments") or []
+                out = [r for r in rows if isinstance(r, dict)]
+                changed = isinstance(data.get("assignments"), list) is False
+                for r in out:
+                    if normalize_pm_assignment_row_on_load(r):
+                        changed = True
+                    if migrate_legacy_risk_off_blocked_assignment(r):
+                        changed = True
+                    if quarantine_unknown_pm_assignment_status(r):
+                        changed = True
+                if changed:
+                    data["updated_at"] = _now()
+                    data["assignments"] = out
+                    atomic_write_json(path, data)
+                return out
         except CorruptStateError:
             raise
         except Exception:
             return []
-        if isinstance(data, dict):
-            rows = data.get("assignments") or []
-        elif isinstance(data, list):
-            rows = data
-        else:
-            rows = []
-        out = [r for r in rows if isinstance(r, dict)]
-        # Heal pre-#890 queue rows blocked solely for risk=off → proposed (#889/#660)
-        changed = False
-        for r in out:
-            if normalize_pm_assignment_row_on_load(r):
-                changed = True
-            if migrate_legacy_risk_off_blocked_assignment(r):
-                changed = True
-            if quarantine_unknown_pm_assignment_status(r):
-                changed = True
-        if changed:
-            try:
-                def _queue_factory() -> dict[str, Any]:
-                    return {"updated_at": _now(), "assignments": []}
 
-                with locked_json(path, missing_factory=_queue_factory) as data:
+    def _queue_payload_adapter(self, payload: Any) -> dict[str, Any]:
+        if isinstance(payload, dict):
+            return payload
+        if isinstance(payload, list):
+            return {"updated_at": _now(), "assignments": payload}
+        raise CorruptStateError("expected PM queue object or legacy list")
+
+    def _empty_queue(self) -> dict[str, Any]:
+        return {"updated_at": _now(), "assignments": []}
+
+    def _merge_local(self, rows: list[dict[str, Any]]) -> None:
+        """Fold this instance's unsaved edits into freshly read disk ``rows``.
+
+        Rows this instance did not touch are left exactly as they are on disk. A row
+        missing from disk is inserted only when it was never synced; otherwise another
+        process removed it and it stays removed.
+        """
+        disk_counts = Counter(_row_id(r) for r in rows)
+        memory_counts = Counter(_row_id(r) for r in self._assignments)
+        disk = {_row_id(r): r for r in rows}
+        for memory_row in self._assignments:
+            if not isinstance(memory_row, dict):
+                continue
+            aid = _row_id(memory_row)
+            mine = _json_copy(memory_row)
+            if not aid:
+                snapshot = self._anonymous_snapshot(memory_row)
+                if snapshot is None:
+                    rows.append(mine)
+                elif mine != snapshot and snapshot in rows:
+                    rows[rows.index(snapshot)] = mine
+                continue
+            if disk_counts[aid] > 1 or memory_counts[aid] > 1:
+                continue  # ambiguous id: never guess which copy an edit belongs to
+            base = self._baseline.get(aid)
+            current = disk.get(aid)
+            if base is None:
+                if current is None:
+                    rows.append(mine)
+                continue
+            if current is None or mine == base:
+                continue
+            if current.get("status") != base.get("status"):
+                continue  # a newer transition supersedes edits made against the old one
+            _merge_changed_fields(current, base, mine)
+
+    def _anonymous_snapshot(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        return next((snap for obj, snap in self._anonymous if obj is row), None)
+
+    def _adopt(
+        self,
+        rows: list[dict[str, Any]],
+        synced: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Make memory match ``rows``, reusing row objects callers may already hold.
+
+        ``synced`` is what is on disk; it differs from ``rows`` only after a refresh
+        that kept unsaved edits.
+        """
+        synced = rows if synced is None else synced
+        by_id = {_row_id(r): r for r in self._assignments if _row_id(r)}
+        spare = [r for r in self._assignments if isinstance(r, dict) and not _row_id(r)]
+        contents = [_json_copy(r) for r in spare]
+        adopted: list[dict[str, Any]] = []
+        anonymous: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for row in rows:
+            fresh = _json_copy(row)
+            if not _row_id(row):
+                target = fresh
+                if fresh in contents:
+                    index = contents.index(fresh)
+                    contents.pop(index)
+                    target = spare.pop(index)
+                snapshot = fresh if fresh in synced else self._anonymous_snapshot(target)
+                if snapshot is not None:
+                    anonymous.append((target, _json_copy(snapshot)))
+                adopted.append(target)
+                continue
+            target = by_id.pop(_row_id(row), None)
+            if target is None:
+                target = fresh
+            else:
+                target.clear()
+                target.update(fresh)
+            adopted.append(target)
+        self._assignments = adopted
+        self._anonymous = anonymous
+        self._baseline = {_row_id(r): _json_copy(r) for r in synced if _row_id(r)}
+
+    @contextmanager
+    def _queue_txn(self, *, write: bool = True) -> Iterator[list[dict[str, Any]]]:
+        """Yield current rows under ``queue.json.lock``; persist only real changes.
+
+        Every queue write goes through here. An exception persists nothing. The lock is
+        exclusive and not re-entrant: do not nest transactions, and never make an
+        external fleet/loop call inside one.
+        """
+        path = self._queue_path()
+        with self._txn_lock:
+            persist = [False]
+            with locked_json(
+                path,
+                missing_factory=self._empty_queue,
+                payload_adapter=self._queue_payload_adapter,
+                persist=persist,
+            ) as data:
+                raw = data.get("assignments")
+                rows = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+                on_disk = _json_copy(rows)
+                self._merge_local(rows)
+                yield rows
+                if write and (rows != on_disk or not path.exists()):
+                    persist[0] = True
+                    data["assignments"] = rows
                     data["updated_at"] = _now()
-                    data["assignments"] = out
-            except Exception:
-                pass
-        return out
+            self._adopt(rows, None if write else on_disk)
+
+    def _refresh(self) -> None:
+        """Pick up other processes' changes without writing or losing local edits."""
+        with self._queue_txn(write=False):
+            pass
 
     def _save_queue(self) -> None:
-        path = self._queue_path()
+        """Persist this instance's edits, merged per row with what is on disk now."""
+        with self._queue_txn():
+            pass
 
-        def _empty_queue() -> dict[str, Any]:
-            return {"updated_at": _now(), "assignments": []}
+    def _memory_row(self, assignment_id: str) -> dict[str, Any] | None:
+        return next((r for r in self._assignments if _row_id(r) == assignment_id), None)
 
-        # ``queue.json.lock`` is exclusive and not re-entrant: do not call _save_queue
-        # (or other locked_json users on this path) from inside another locked_json hold.
-        with locked_json(path, missing_factory=_empty_queue) as data:
-            data["updated_at"] = _now()
-            data["assignments"] = self._assignments
+    @contextmanager
+    def _dispatch_lock(self, assignment_id: str) -> Iterator[bool]:
+        """Hold one assignment's dispatch from intent to recorded outcome.
+
+        Yields False when another dispatcher holds it. The OS drops the lock if its
+        owner dies, so holding it while a row is still pending proves a crash.
+        """
+        name = quote(assignment_id, safe="")
+        held = file_lock(
+            _ensure_pm_dir(self.state_dir) / DISPATCH_LOCK_DIR / name, timeout_sec=0
+        )
+        try:
+            held.__enter__()
+        except TimeoutError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            held.__exit__(None, None, None)
+
+    @staticmethod
+    def _set_dispatch_intent(row: dict[str, Any], surfaces: list[str]) -> None:
+        """Mark a just-delegated row pending.
+
+        A reused id means an explicit retry, which replaces blocked or cancelled work.
+        That choice is saved so resuming a crashed retry makes it again.
+        """
+        if row.get("dispatch_id"):
+            row["dispatch_lookup"] = "active"
+        did = str(row.get("dispatch_id") or uuid.uuid4())
+        row["dispatch_id"] = did
+        row.setdefault("packet", {})["dispatch_id"] = did
+        row["dispatch_state"] = "pending"
+        row["dispatch_surfaces"] = surfaces
+
+    @staticmethod
+    def _surfaces(*, delegate: bool, fleet: bool, loops: bool) -> list[str]:
+        flags = (("delegate", delegate), ("fleet", fleet), ("loops", loops))
+        return [name for name, on in flags if on]
+
+    def _dispatch_external(
+        self,
+        row: dict[str, Any],
+        *,
+        budget_remaining: int | None,
+        resume: bool = False,
+    ) -> dict[str, Any]:
+        """Run one claimed dispatch on a private copy of ``row`` and record the outcome.
+
+        A new dispatch id skips the search for existing work; a resumed or retried one
+        does not. Call with the dispatch lock held and the intent persisted.
+        """
+        work = _json_copy(row)
+        lookup = work.get("dispatch_lookup") or ("any" if resume else None)
+        pkt = work.setdefault("packet", {})
+        surfaces = list(work.get("dispatch_surfaces") or [])
+        for key in _DISPATCH_ERROR_PACKET_KEYS:
+            pkt.pop(key, None)
+        work["dispatch_state"] = "complete"
+        result: dict[str, Any] = {"row": work}
+
+        def _block(key: str, error: Any) -> None:
+            pm_assignment_event(work, "block", block_reason="dispatch_failed")
+            work["dispatch_state"] = "failed"
+            pkt[key] = error
+
+        if "delegate" in surfaces:
+            from .baseline_catalog import delegate_to_agent
+
+            # Builds a packet only, so it goes first: a failure here means nothing
+            # external exists yet and the row can safely return to proposed (#1520).
+            try:
+                delegate_to_agent(
+                    agent_id=_catalog_agent_id_for_assignment(work),
+                    task_description=_delegation_task_description(work),
+                )
+            except Exception as exc:
+                work["status"] = "proposed"
+                work["dispatch_state"] = "failed"
+                pkt["delegation_error"] = str(exc)
+                result["delegation_error"] = str(exc)
+
+        if "fleet" in surfaces and work["status"] == "delegated":
+            try:
+                ho = self._fleet_handoff(work, budget_remaining, lookup)
+            except Exception as exc:
+                ho = {"ok": False, "error": str(exc)}
+            handoff = ho.get("handoff") or {}
+            result["fleet"] = {
+                "ok": ho.get("ok"),
+                "handoff_id": handoff.get("handoff_id"),
+                "blocked": ho.get("blocked"),
+                "error": ho.get("error"),
+            }
+            if ho.get("recovered"):
+                result["fleet"]["recovered"] = True
+            if ho.get("ok"):
+                work["fleet_handoff_id"] = handoff.get("handoff_id")
+                pkt["fleet_handoff_id"] = handoff.get("handoff_id")
+                if ho.get("checkpoint_id"):
+                    pkt["fleet_checkpoint_id"] = ho["checkpoint_id"]
+                result["handoff"] = {
+                    "assignment_id": work.get("assignment_id"),
+                    "handoff_id": handoff.get("handoff_id"),
+                    "to_agent": handoff.get("to_agent"),
+                    "status": handoff.get("status"),
+                    "checkpoint_id": ho.get("checkpoint_id"),
+                }
+            elif ho.get("blocked"):
+                _block("fleet_block", ho.get("error"))
+            else:
+                work["dispatch_state"] = "pending"
+                pkt["fleet_error"] = ho.get("error")
+
+        if "loops" in surfaces and work["status"] == "delegated":
+            work["risk_tolerance"] = work.get("risk_tolerance") or pkt.get("risk_tolerance")
+            try:
+                loop = self._loop_dispatch(work, budget_remaining, lookup)
+            except Exception as exc:
+                loop = {"ok": False, "error": str(exc)}
+            result["loop"] = {
+                k: loop.get(k)
+                for k in ("ok", "loop_kind", "run_id", "blocked", "error", "skipped")
+            }
+            if loop.get("recovered"):
+                result["loop"]["recovered"] = True
+            if loop.get("skipped"):
+                pkt["loop_skip"] = loop.get("reason")
+            elif loop.get("ok") or loop.get("run_id"):
+                for target in (work, pkt):
+                    target["loop_run_id"] = loop.get("run_id")
+                    target["loop_kind"] = loop.get("loop_kind")
+                pkt["loop_stage"] = loop.get("stage")
+                if loop.get("loop_kind") == "artifact":
+                    pkt["artifact_proposal_id"] = loop.get("run_id")
+                    if loop.get("ask_user_question"):
+                        pkt["artifact_ask_user_question"] = loop["ask_user_question"]
+                result["loop_dispatch"] = {
+                    "assignment_id": work.get("assignment_id"),
+                    "loop_kind": loop.get("loop_kind"),
+                    "run_id": loop.get("run_id"),
+                    "stage": loop.get("stage"),
+                    "blocked": bool(loop.get("blocked")),
+                }
+            elif not loop.get("blocked"):
+                work["dispatch_state"] = "pending"
+                pkt["loop_error"] = loop.get("error")
+            if loop.get("blocked"):
+                _block("loop_block", loop.get("error"))
+
+        result.update(self._record_dispatch(work))
+        return result
+
+    def _fleet_handoff(
+        self, work: dict[str, Any], budget_remaining: int | None, lookup: str | None
+    ) -> dict[str, Any]:
+        from .fleet import find_handoff_by_dispatch_id, handoff_from_pm_assignment
+
+        if lookup:
+            existing = find_handoff_by_dispatch_id(
+                str(work["dispatch_id"]),
+                include_cancelled=lookup == "any",
+                base_dir=self.fleet_base_dir,
+            )
+            if existing:
+                return {
+                    "ok": True,
+                    "handoff": existing,
+                    "checkpoint_id": existing.get("checkpoint_id"),
+                    "recovered": True,
+                }
+        return handoff_from_pm_assignment(
+            work,
+            budget_remaining=budget_remaining,
+            open_checkpoint=False,
+            base_dir=self.fleet_base_dir,
+            record_ledger=True,
+        )
+
+    def _loop_dispatch(
+        self, work: dict[str, Any], budget_remaining: int | None, lookup: str | None
+    ) -> dict[str, Any]:
+        if lookup:
+            existing = find_dispatched_loop(
+                work,
+                include_inactive=lookup == "any",
+                feature_loop_base_dir=self.feature_loop_base_dir,
+                bug_loop_base_dir=self.bug_loop_base_dir,
+                artifact_base_dir=self.artifact_base_dir,
+            )
+            if existing:
+                return existing
+        return dispatch_loop_from_assignment(
+            work,
+            budget_remaining=budget_remaining,
+            feature_loop_base_dir=self.feature_loop_base_dir,
+            bug_loop_base_dir=self.bug_loop_base_dir,
+            artifact_base_dir=self.artifact_base_dir,
+            budget_base_dir=self.budget_base_dir,
+            record_ledger=True,
+        )
+
+    def _record_dispatch(self, work: dict[str, Any]) -> dict[str, Any]:
+        """Record external ids on the current row; never undo a newer status."""
+        aid = _row_id(work)
+        pkt = work["packet"]
+        superseded: str | None = None
+        with self._queue_txn() as rows:
+            row, _ = resolve_pm_assignment_id(rows, aid)
+            if row is None or _row_id(row) != aid:
+                return {"assignment": work, "superseded": "assignment removed"}
+            if row.get("dispatch_id") != work.get("dispatch_id"):
+                return {"assignment": _json_copy(row), "superseded": "dispatch id changed"}
+            row_pkt = row.setdefault("packet", {})
+            for key in _DISPATCH_ROW_KEYS:
+                if key in work:
+                    row[key] = work[key]
+            for key in _DISPATCH_RESULT_PACKET_KEYS:
+                if key in pkt:
+                    row_pkt[key] = pkt[key]
+            for key in _DISPATCH_ERROR_PACKET_KEYS:
+                if key in pkt:
+                    row_pkt[key] = pkt[key]
+                else:
+                    row_pkt.pop(key, None)
+            row["dispatch_state"] = work["dispatch_state"]
+            if row.get("status") == "delegated":
+                row["status"] = work["status"]
+                if work["status"] == "blocked":
+                    row_pkt["block_reason"] = "dispatch_failed"
+                else:
+                    row_pkt.pop("block_reason", None)
+            else:
+                superseded = f"status is now {row.get('status')}"
+            row["updated_at"] = _now()
+            if "ask_user_question" in row:
+                row["ask_user_question"] = build_assignment_tui(row)
+        out: dict[str, Any] = {"assignment": self._memory_row(aid)}
+        if superseded:
+            out["superseded"] = superseded
+        return out
+
+    def reconcile_pending_dispatches(
+        self,
+        *,
+        dry_run: bool = True,
+        dispatch_fleet: bool | None = None,
+        dispatch_loops: bool | None = None,
+        budget_remaining: int | None = None,
+        risk_tolerance: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Finish dispatches whose owner died between intent and recorded outcome (#1605).
+
+        Existing handoffs and loops are found by ``dispatch_id`` and recorded; only
+        missing ones are created. With ``risk_tolerance`` off, rows nobody approved are
+        held rather than resumed.
+        """
+        do_fleet = self.dispatch_fleet if dispatch_fleet is None else bool(dispatch_fleet)
+        do_loops = self.dispatch_loops if dispatch_loops is None else bool(dispatch_loops)
+        risk_off = risk_tolerance is not None and risk_tolerance.lower() in ("off", "")
+        self._refresh()
+        results: list[dict[str, Any]] = []
+        for aid in [_row_id(r) for r in self._assignments if pm_dispatch_pending(r)]:
+            if not aid:
+                continue
+            entry: dict[str, Any] = {
+                "assignment_id": aid,
+                "ok": True,
+                "action": "reconcile",
+                "dry_run": dry_run,
+            }
+            pkt = (self._memory_row(aid) or {}).get("packet") or {}
+            approved = pkt.get("human_approved") or pkt.get("checkpoint_decision") == "approved"
+            if risk_off and not approved:
+                entry["action"] = "hold"
+            elif not dry_run:
+                with self._dispatch_lock(aid) as acquired:
+                    if not acquired:
+                        entry["action"] = "in_progress"
+                    else:
+                        with self._queue_txn() as rows:
+                            row, _ = resolve_pm_assignment_id(rows, aid)
+                            if row is None or not pm_dispatch_pending(row):
+                                continue
+                            row.setdefault(
+                                "dispatch_surfaces",
+                                self._surfaces(delegate=True, fleet=do_fleet, loops=do_loops),
+                            )
+                            claimed = _json_copy(row)
+                        done = self._dispatch_external(
+                            claimed, budget_remaining=budget_remaining, resume=True
+                        )
+                        self._describe_dispatch(entry, done)
+            results.append(entry)
+        return results
+
+    @staticmethod
+    def _describe_dispatch(entry: dict[str, Any], done: dict[str, Any]) -> None:
+        """Copy a dispatch outcome onto a promotion/reconcile result entry."""
+        for key in ("fleet", "loop", "superseded"):
+            if key in done:
+                entry[key] = done[key]
+        error = done.get("delegation_error") or next(
+            (
+                done[key].get("error") or f"{key} dispatch failed"
+                for key in ("fleet", "loop")
+                if key in done and not done[key].get("ok") and not done[key].get("skipped")
+            ),
+            None,
+        )
+        if error:
+            entry["ok"] = False
+            entry["error"] = error
 
     def list_queue(
         self,
@@ -1067,9 +1656,10 @@ class ProjectManager:
         do_fleet = self.dispatch_fleet if dispatch_fleet is None else bool(dispatch_fleet)
         do_loops = self.dispatch_loops if dispatch_loops is None else bool(dispatch_loops)
         results: list[dict[str, Any]] = []
-        changed = False
-        for asg in self._assignments:
-            if asg.get("status") != "proposed":
+        self._refresh()
+        for asg in [_json_copy(a) for a in self._assignments]:
+            aid = _row_id(asg)
+            if not aid or asg.get("status") != "proposed":
                 continue
             if not asg.get("requires_checkpoint"):
                 continue
@@ -1112,29 +1702,7 @@ class ProjectManager:
                     }
                 )
                 continue
-            if cp_st in ("rejected", "cancelled"):
-                if not dry_run:
-                    event = "cancel" if cp_st == "cancelled" else "block"
-                    br = None if cp_st == "cancelled" else "checkpoint_rejected"
-                    try:
-                        pm_assignment_event(asg, event, block_reason=br)
-                    except IllegalTransition:
-                        pass
-                    else:
-                        asg.setdefault("packet", {})["checkpoint_decision"] = cp_st
-                        changed = True
-                results.append(
-                    {
-                        "assignment_id": asg.get("assignment_id"),
-                        "ok": True,
-                        "action": "cancel" if cp_st == "cancelled" else "block",
-                        "checkpoint_id": cid,
-                        "checkpoint_status": cp_st,
-                        "dry_run": dry_run,
-                    }
-                )
-                continue
-            if cp_st not in ("approved",):
+            if cp_st not in ("approved", "rejected", "cancelled"):
                 # revised etc. — keep proposed
                 results.append(
                     {
@@ -1147,105 +1715,63 @@ class ProjectManager:
                 )
                 continue
 
-            # Approved → promote + dispatch (same as run_cycle delegated path)
+            event = {"approved": "dispatch_ok", "cancelled": "cancel"}.get(cp_st, "block")
             row: dict[str, Any] = {
-                "assignment_id": asg.get("assignment_id"),
+                "assignment_id": aid,
                 "ok": True,
-                "action": "promote",
+                "action": {"dispatch_ok": "promote"}.get(event, event),
                 "checkpoint_id": cid,
                 "checkpoint_status": cp_st,
                 "dry_run": dry_run,
             }
+            results.append(row)
             if dry_run:
-                results.append(row)
                 continue
 
-            try:
-                pm_assignment_event(asg, "dispatch_ok")
-            except IllegalTransition:
-                results.append(
-                    {
-                        "assignment_id": asg.get("assignment_id"),
-                        "ok": False,
-                        "error": f"cannot promote from {asg.get('status')!r}",
-                    }
+            def _decide(surfaces: list[str] | None = None) -> dict[str, Any] | None:
+                with self._queue_txn() as rows:
+                    current, err = resolve_pm_assignment_id(rows, aid)
+                    if current is None or _row_id(current) != aid:
+                        row.update(ok=False, error=(err or {}).get("error") or "assignment removed")
+                        return None
+                    if current.get("status") != "proposed":
+                        row.update(
+                            ok=False,
+                            error=f"cannot {row['action']} from {current.get('status')!r}",
+                        )
+                        return None
+                    pm_assignment_event(
+                        current,
+                        event,
+                        block_reason="checkpoint_rejected" if event == "block" else None,
+                    )
+                    current.setdefault("packet", {})["checkpoint_decision"] = cp_st
+                    if surfaces is not None:
+                        self._set_dispatch_intent(current, surfaces)
+                    return _json_copy(current)
+
+            if event != "dispatch_ok":
+                _decide()
+                continue
+
+            with self._dispatch_lock(aid) as acquired:
+                if not acquired:
+                    row["action"] = "in_progress"
+                    continue
+                claimed = _decide(
+                    self._surfaces(delegate=False, fleet=do_fleet, loops=do_loops)
                 )
-                continue
-            asg.setdefault("packet", {})["checkpoint_decision"] = "approved"
-            changed = True
-
-            if do_fleet:
-                try:
-                    from .fleet import handoff_from_pm_assignment
-
-                    ho = handoff_from_pm_assignment(
-                        asg,
-                        budget_remaining=budget_remaining,
-                        open_checkpoint=False,
-                        base_dir=self.fleet_base_dir,
-                        record_ledger=True,
-                    )
-                    row["fleet"] = {
-                        "ok": ho.get("ok"),
-                        "handoff_id": (ho.get("handoff") or {}).get("handoff_id"),
-                        "blocked": ho.get("blocked"),
-                        "error": ho.get("error"),
-                    }
-                    if ho.get("ok"):
-                        hid = (ho.get("handoff") or {}).get("handoff_id")
-                        asg["fleet_handoff_id"] = hid
-                        asg.setdefault("packet", {})["fleet_handoff_id"] = hid
-                except Exception as exc:
-                    row["fleet"] = {"ok": False, "error": str(exc)}
-
-            if do_loops:
-                try:
-                    asg["risk_tolerance"] = asg.get("risk_tolerance") or (
-                        asg.get("packet") or {}
-                    ).get("risk_tolerance")
-                    loop_out = dispatch_loop_from_assignment(
-                        asg,
-                        budget_remaining=budget_remaining,
-                        feature_loop_base_dir=self.feature_loop_base_dir,
-                        bug_loop_base_dir=self.bug_loop_base_dir,
-                        artifact_base_dir=self.artifact_base_dir,
-                        budget_base_dir=self.budget_base_dir,
-                        record_ledger=True,
-                    )
-                    row["loop"] = {
-                        "ok": loop_out.get("ok"),
-                        "loop_kind": loop_out.get("loop_kind"),
-                        "run_id": loop_out.get("run_id"),
-                        "blocked": loop_out.get("blocked"),
-                        "error": loop_out.get("error"),
-                        "skipped": loop_out.get("skipped"),
-                    }
-                    if loop_out.get("ok") or loop_out.get("run_id"):
-                        asg["loop_run_id"] = loop_out.get("run_id")
-                        asg["loop_kind"] = loop_out.get("loop_kind")
-                        asg.setdefault("packet", {})["loop_run_id"] = loop_out.get(
-                            "run_id"
-                        )
-                        asg.setdefault("packet", {})["loop_kind"] = loop_out.get(
-                            "loop_kind"
-                        )
-                except Exception as exc:
-                    row["loop"] = {"ok": False, "error": str(exc)}
-
+                if claimed is None:
+                    continue
+                done = self._dispatch_external(claimed, budget_remaining=budget_remaining)
+            self._describe_dispatch(row, done)
             _ledger_pm(
                 "pm_promote_checkpoint",
                 "proceed",
-                f"promoted {asg.get('assignment_id')} after checkpoint {cid} approved",
+                f"promoted {aid} after checkpoint {cid} approved",
                 checkpoint_id=str(cid),
-                metadata={
-                    "assignment_id": asg.get("assignment_id"),
-                    "work_type": asg.get("work_type"),
-                },
+                metadata={"assignment_id": aid, "work_type": claimed.get("work_type")},
             )
-            results.append(row)
-
-        if changed and not dry_run:
-            self._save_queue()
         return results
 
     def approve_and_run_assignment(
@@ -1265,64 +1791,58 @@ class ProjectManager:
         """
         do_fleet = self.dispatch_fleet if dispatch_fleet is None else bool(dispatch_fleet)
         do_loops = self.dispatch_loops if dispatch_loops is None else bool(dispatch_loops)
+        self._refresh()
         found, resolve_err = resolve_pm_assignment_id(self._assignments, assignment_id)
         if resolve_err:
             return resolve_err
         assert found is not None
+        aid = _row_id(found)
 
-        cur = str(found.get("status") or "")
-        if cur in ("done", "cancelled"):
-            return {
-                "ok": False,
-                "error": f"assignment already terminal: {cur}",
-                "assignment": found,
-            }
-        if cur == "delegated":
-            return {
-                "ok": True,
-                "action": "already_delegated",
-                "assignment": found,
-                "note": "already delegated; tick loops / complete when done",
-            }
+        settled = self._settled_approval(found)
+        if settled:
+            return settled
 
-        # High-impact: require approved checkpoint when one was opened
-        if found.get("requires_checkpoint"):
-            cid = found.get("checkpoint_id") or (found.get("packet") or {}).get(
-                "checkpoint_id"
-            )
-            if cid:
-                try:
-                    from .checkpoint import get_checkpoint
+        def _checkpoint_of(row: dict[str, Any]) -> tuple[bool, str]:
+            cid = row.get("checkpoint_id") or (row.get("packet") or {}).get("checkpoint_id")
+            return bool(row.get("requires_checkpoint")), str(cid or "")
 
-                    cp = get_checkpoint(str(cid), base_dir=self.checkpoint_base_dir)
-                except Exception as exc:
-                    return {
-                        "ok": False,
-                        "error": f"checkpoint lookup failed: {exc}",
-                        "checkpoint_id": cid,
-                    }
-                if not cp:
-                    return {
-                        "ok": False,
-                        "error": f"checkpoint not found: {cid}",
-                        "checkpoint_id": cid,
-                    }
-                cp_st = str(cp.get("status") or "").lower()
-                if cp_st == "pending":
-                    return {
-                        "ok": False,
-                        "error": "checkpoint still pending; decide first",
-                        "checkpoint_id": cid,
-                        "checkpoint_status": cp_st,
-                        "resume_hint": f"gh plate checkpoint decide {cid} --decision approve",
-                    }
-                if cp_st in ("rejected", "cancelled"):
-                    return {
-                        "ok": False,
-                        "error": f"checkpoint {cp_st}; cannot approve & run",
-                        "checkpoint_id": cid,
-                        "checkpoint_status": cp_st,
-                    }
+        # High-impact: require approved checkpoint when one was opened. A pending
+        # dispatch already passed this gate before its intent was persisted.
+        gate = _checkpoint_of(found)
+        if gate[0] and gate[1] and not pm_dispatch_pending(found):
+            cid = gate[1]
+            try:
+                from .checkpoint import get_checkpoint
+
+                cp = get_checkpoint(cid, base_dir=self.checkpoint_base_dir)
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "error": f"checkpoint lookup failed: {exc}",
+                    "checkpoint_id": cid,
+                }
+            if not cp:
+                return {
+                    "ok": False,
+                    "error": f"checkpoint not found: {cid}",
+                    "checkpoint_id": cid,
+                }
+            cp_st = str(cp.get("status") or "").lower()
+            if cp_st == "pending":
+                return {
+                    "ok": False,
+                    "error": "checkpoint still pending; decide first",
+                    "checkpoint_id": cid,
+                    "checkpoint_status": cp_st,
+                    "resume_hint": f"gh plate checkpoint decide {cid} --decision approve",
+                }
+            if cp_st in ("rejected", "cancelled"):
+                return {
+                    "ok": False,
+                    "error": f"checkpoint {cp_st}; cannot approve & run",
+                    "checkpoint_id": cid,
+                    "checkpoint_status": cp_st,
+                }
 
         if budget_remaining is None:
             try:
@@ -1331,116 +1851,103 @@ class ProjectManager:
             except Exception:
                 budget_remaining = None
 
-        try:
-            pm_assignment_event(found, "dispatch_ok")
-        except IllegalTransition as exc:
-            return pm_assignment_transition_error(found, "dispatch_ok", exc)
-        pkt = found.setdefault("packet", {})
-        pkt["auto_delegate"] = True
-        pkt["human_approved"] = True
-        pkt["approved_at"] = _now()
-        if note:
-            pkt["approval_note"] = note
+        with self._dispatch_lock(aid) as acquired:
+            if not acquired:
+                return {
+                    "ok": True,
+                    "action": "already_delegated",
+                    "in_progress": True,
+                    "assignment": found,
+                    "note": "another process is dispatching this assignment now",
+                }
+            surfaces = self._surfaces(delegate=True, fleet=do_fleet, loops=do_loops)
+            with self._queue_txn() as rows:
+                row, resolve_err = resolve_pm_assignment_id(rows, aid)
+                if resolve_err:
+                    return resolve_err
+                assert row is not None
+                settled = self._settled_approval(row)
+                if settled:
+                    return settled
+                action = "approve_run"
+                if pm_dispatch_pending(row):
+                    action = "reconciled"
+                    row.setdefault("dispatch_surfaces", surfaces)
+                else:
+                    if _checkpoint_of(row) != gate:
+                        return {
+                            "ok": False,
+                            "error": "checkpoint requirement changed; approve again",
+                            "assignment_id": aid,
+                        }
+                    try:
+                        pm_assignment_event(row, "dispatch_ok")
+                    except IllegalTransition as exc:
+                        return pm_assignment_transition_error(row, "dispatch_ok", exc)
+                    self._set_dispatch_intent(row, surfaces)
+                pkt = row.setdefault("packet", {})
+                pkt["auto_delegate"] = True
+                pkt["human_approved"] = True
+                pkt["approved_at"] = _now()
+                if note:
+                    pkt["approval_note"] = note
+                claimed = _json_copy(row)
+            done = self._dispatch_external(
+                claimed,
+                budget_remaining=budget_remaining,
+                resume=action == "reconciled",
+            )
 
+        found = done["assignment"]
         out: dict[str, Any] = {
             "ok": True,
-            "action": "approve_run",
-            "assignment_id": found.get("assignment_id"),
+            "action": action,
+            "assignment_id": aid,
             "assignment": found,
+            "dispatch_id": claimed["dispatch_id"],
         }
-
-        if do_fleet:
-            try:
-                from .fleet import handoff_from_pm_assignment
-
-                ho = handoff_from_pm_assignment(
-                    found,
-                    budget_remaining=budget_remaining,
-                    open_checkpoint=False,
-                    base_dir=self.fleet_base_dir,
-                    record_ledger=True,
-                )
-                out["fleet"] = {
-                    "ok": ho.get("ok"),
-                    "handoff_id": (ho.get("handoff") or {}).get("handoff_id"),
-                    "blocked": ho.get("blocked"),
-                    "error": ho.get("error"),
-                }
-                if ho.get("ok"):
-                    hid = (ho.get("handoff") or {}).get("handoff_id")
-                    found["fleet_handoff_id"] = hid
-                    pkt["fleet_handoff_id"] = hid
-                elif ho.get("blocked"):
-                    try:
-                        pm_assignment_event(found, "block", block_reason="dispatch_failed")
-                    except IllegalTransition:
-                        pass
-                    pkt["fleet_block"] = ho.get("error")
-                    out["ok"] = False
-                    out["error"] = ho.get("error") or "fleet handoff blocked"
-            except Exception as exc:
-                out["fleet"] = {"ok": False, "error": str(exc)}
-
-        if do_loops and found.get("status") == "delegated":
-            try:
-                found["risk_tolerance"] = found.get("risk_tolerance") or pkt.get(
-                    "risk_tolerance"
-                )
-                loop_out = dispatch_loop_from_assignment(
-                    found,
-                    budget_remaining=budget_remaining,
-                    feature_loop_base_dir=self.feature_loop_base_dir,
-                    bug_loop_base_dir=self.bug_loop_base_dir,
-                    artifact_base_dir=self.artifact_base_dir,
-                    budget_base_dir=self.budget_base_dir,
-                    record_ledger=True,
-                )
-                out["loop"] = {
-                    "ok": loop_out.get("ok"),
-                    "loop_kind": loop_out.get("loop_kind"),
-                    "run_id": loop_out.get("run_id"),
-                    "blocked": loop_out.get("blocked"),
-                    "error": loop_out.get("error"),
-                    "skipped": loop_out.get("skipped"),
-                }
-                if loop_out.get("ok") or loop_out.get("run_id"):
-                    found["loop_run_id"] = loop_out.get("run_id")
-                    found["loop_kind"] = loop_out.get("loop_kind")
-                    pkt["loop_run_id"] = loop_out.get("run_id")
-                    pkt["loop_kind"] = loop_out.get("loop_kind")
-                    if loop_out.get("blocked"):
-                        try:
-                            pm_assignment_event(found, "block", block_reason="dispatch_failed")
-                        except IllegalTransition:
-                            pass
-                        pkt["loop_block"] = loop_out.get("error")
-            except Exception as exc:
-                out["loop"] = {"ok": False, "error": str(exc)}
-
-        if found.get("status") == "delegated":
-            from .baseline_catalog import delegate_to_agent
-
-            catalog_agent = _catalog_agent_id_for_assignment(found)
-            task_description = _delegation_task_description(found)
-            try:
-                delegate_to_agent(agent_id=catalog_agent, task_description=task_description)
-            except Exception as exc:
-                found["status"] = "proposed"
-                pkt["delegation_error"] = str(exc)
-
-        self._save_queue()
-        out["assignment"] = found
+        for key in ("fleet", "loop", "superseded"):
+            if key in done:
+                out[key] = done[key]
+        if done.get("delegation_error"):
+            out["ok"] = False
+            out["error"] = f"delegation failed: {done['delegation_error']}"
+        elif (done.get("fleet") or {}).get("blocked"):
+            out["ok"] = False
+            out["error"] = done["fleet"].get("error") or "fleet handoff blocked"
         _ledger_pm(
             "pm_approve_run",
             "proceed" if found.get("status") == "delegated" else "block",
-            note
-            or f"explicit approve & run {found.get('assignment_id')} → {found.get('status')}",
+            note or f"explicit approve & run {aid} → {found.get('status')}",
             metadata={
-                "assignment_id": found.get("assignment_id"),
+                "assignment_id": aid,
                 "work_type": found.get("work_type"),
                 "status": found.get("status"),
             },
         )
+        return out
+
+    @staticmethod
+    def _settled_approval(row: dict[str, Any]) -> dict[str, Any] | None:
+        """Answer for a row that must not be dispatched again, else None."""
+        cur = str(row.get("status") or "")
+        if cur in ("done", "cancelled"):
+            return {
+                "ok": False,
+                "error": f"assignment already terminal: {cur}",
+                "assignment": _json_copy(row),
+            }
+        if cur != "delegated" or pm_dispatch_pending(row):
+            return None
+        out = {
+            "ok": True,
+            "action": "already_delegated",
+            "assignment": _json_copy(row),
+            "note": "already delegated; tick loops / complete when done",
+        }
+        if row.get("dispatch_id"):
+            out["dispatch_id"] = row["dispatch_id"]
+            out["note"] = "dispatch already recorded; external work is not dispatched twice"
         return out
 
     def complete_assignment(
@@ -1471,28 +1978,31 @@ class ProjectManager:
                 f"or approve aliases {', '.join(sorted(PM_APPROVE_RUN_ALIASES))}",
                 "allowed_statuses": sorted(PM_COMPLETE_STATUS_TO_EVENT.keys()),
             }
-        found, resolve_err = resolve_pm_assignment_id(self._assignments, assignment_id)
-        if resolve_err:
-            return resolve_err
-        assert found is not None
-        try:
-            normalize_pm_assignment_status(str(found.get("status") or ""))
-        except IllegalTransition as exc:
-            return pm_assignment_transition_error(found, event, exc)
-        try:
-            pm_assignment_event(found, event)
-        except IllegalTransition as exc:
-            return pm_assignment_transition_error(found, event, exc)
-        if note:
-            found.setdefault("packet", {})["completion_note"] = note
-        self._save_queue()
+        aid = ""
+        outcome: dict[str, Any]
+        with self._queue_txn() as rows:
+            found, resolve_err = resolve_pm_assignment_id(rows, assignment_id)
+            if resolve_err:
+                return resolve_err
+            assert found is not None
+            try:
+                pm_assignment_event(found, event)
+            except IllegalTransition as exc:
+                return pm_assignment_transition_error(found, event, exc)
+            if note:
+                found.setdefault("packet", {})["completion_note"] = note
+            aid = _row_id(found)
+        outcome = {"ok": True, "assignment": self._memory_row(aid)}
         _ledger_pm(
             "pm_complete_assignment",
             st,
-            note or f"assignment {assignment_id} → {st}",
-            metadata={"assignment_id": found.get("assignment_id"), "work_id": found.get("work_id")},
+            note or f"assignment {aid} → {st}",
+            metadata={
+                "assignment_id": aid,
+                "work_id": outcome["assignment"].get("work_id"),
+            },
         )
-        return {"ok": True, "assignment": found}
+        return outcome
 
     def tick_delegated_loops(
         self,
@@ -1513,7 +2023,8 @@ class ProjectManager:
         results: list[dict[str, Any]] = []
         changed = False
         n = 0
-        for asg in self._assignments:
+        self._refresh()
+        for asg in list(self._assignments):
             if n >= limit:
                 break
             if asg.get("status") not in ("delegated", "blocked"):
@@ -1705,10 +2216,14 @@ class ProjectManager:
             results.append(row)
 
         if changed:
-            try:
-                self._save_queue()
-            except Exception:
-                pass
+            self._save_queue()
+        for row in results:
+            if not row.get("completed_assignment"):
+                continue
+            saved = self._memory_row(str(row.get("assignment_id") or "")) or {}
+            if saved.get("status") not in ("done", "cancelled"):
+                row["completed_assignment"] = False
+                row["superseded"] = True
         return results
 
     def get_status(self) -> PMStatus:
@@ -1972,6 +2487,32 @@ class ProjectManager:
             if a.get("status") in active and a.get("work_id")
         }
 
+    def _insert_assignment(self, asg: dict[str, Any]) -> bool:
+        """Add a new row unless another process already has this work active."""
+        wid = str(asg.get("work_id") or "")
+        with self._queue_txn() as rows:
+            if wid and any(
+                str(r.get("work_id") or "") == wid and r.get("status") in ACTIVE_QUEUE_STATUSES
+                for r in rows
+            ):
+                return False
+            rows.append(_json_copy(asg))
+        return True
+
+    def _cancel_orphan_checkpoint(self, asg: dict[str, Any]) -> None:
+        """A pending checkpoint pauses every cycle, so do not leave one without a row."""
+        if not asg.get("checkpoint_id"):
+            return
+        from .checkpoint import decide_checkpoint
+
+        decide_checkpoint(
+            str(asg["checkpoint_id"]),
+            "cancel",
+            decided_by="pm",
+            note="assignment was not queued",
+            base_dir=self.checkpoint_base_dir,
+        )
+
     def run_cycle(
         self,
         *,
@@ -1992,6 +2533,7 @@ class ProjectManager:
         queue rows and completes assignments whose loops reached done.
         """
         ts = _now()
+        self._refresh()
         status = self.get_status()
         do_fleet = self.dispatch_fleet if dispatch_fleet is None else bool(dispatch_fleet)
         do_loops = self.dispatch_loops if dispatch_loops is None else bool(dispatch_loops)
@@ -2084,6 +2626,14 @@ class ProjectManager:
             return report
 
         budget = status.budget_remaining_tokens
+        # #1605: finish crashed dispatches first, so their work is not reassigned.
+        reconciled = self.reconcile_pending_dispatches(
+            dry_run=dry_run,
+            dispatch_fleet=do_fleet,
+            dispatch_loops=do_loops,
+            budget_remaining=budget,
+            risk_tolerance=str(status.risk_tolerance or "off"),
+        )
         # #885: after open-checkpoint + budget gates clear, promote proposed
         # high-impact assignments whose #648 checkpoints are approved.
         promotions = self.promote_checkpoint_ready_assignments(
@@ -2093,6 +2643,7 @@ class ProjectManager:
             budget_remaining=budget,
         )
         seen = self._existing_work_ids()
+        risk_off = str(status.risk_tolerance or "off").lower() in ("off", "")
         for item in work:
             if len(new_assignments) >= max_assignments:
                 break
@@ -2106,202 +2657,66 @@ class ProjectManager:
                 open_checkpoint=not dry_run,
                 checkpoint_base_dir=self.checkpoint_base_dir,
             )
-            if asg["status"] == "blocked":
-                blocked.append(asg["assignment_id"])
-            else:
+            aid = asg["assignment_id"]
+            is_blocked = asg["status"] == "blocked"
+            auto_dispatch = False
+            if not is_blocked and not dry_run:
+                needs_cp = bool(asg.get("requires_checkpoint") and asg.get("checkpoint_id"))
+                # risk=off: propose only (no autopilot delegate). Checkpoint path also
+                # stays proposed until approve. Matches AGENTS.md: off disables engine
+                # autopilot, not human/agent explicit Feature/Bug work (#654/#660).
+                if risk_off:
+                    asg["packet"]["auto_delegate"] = False
+                auto_dispatch = not (
+                    needs_cp or risk_off or asg["packet"].get("auto_delegate") is False
+                )
+            if auto_dispatch:
+                pm_assignment_event(asg, "dispatch_ok")
+                self._set_dispatch_intent(
+                    asg, self._surfaces(delegate=True, fleet=do_fleet, loops=do_loops)
+                )
+            asg["ask_user_question"] = build_assignment_tui(asg)
+
+            # The lock covers insertion too, or another cycle could mistake this
+            # in-flight dispatch for a crashed one.
+            with self._dispatch_lock(aid) if auto_dispatch else nullcontext():
+                try:
+                    inserted = self._insert_assignment(asg)
+                except BaseException:
+                    self._cancel_orphan_checkpoint(asg)
+                    raise
+                seen.add(str(asg.get("work_id") or ""))
+                if not inserted:
+                    self._cancel_orphan_checkpoint(asg)
+                    continue
+                new_assignments.append(asg)
+                if is_blocked:
+                    blocked.append(aid)
+                    continue
                 if budget is not None:
                     budget = max(0, int(budget) - int(asg["estimated_tokens"]))
-                if not dry_run:
-                    risk_off = str(status.risk_tolerance or "off").lower() in ("off", "")
-                    needs_cp = bool(asg.get("requires_checkpoint") and asg.get("checkpoint_id"))
-                    # risk=off: propose only (no autopilot delegate). Checkpoint path also
-                    # stays proposed until approve. Matches AGENTS.md: off disables engine
-                    # autopilot, not human/agent explicit Feature/Bug work (#654/#660).
-                    if needs_cp or risk_off or asg.get("packet", {}).get("auto_delegate") is False:
-                        try:
-                            cur = normalize_pm_assignment_status(
-                                str(asg.get("status") or "proposed")
-                            )
-                        except IllegalTransition:
-                            cur = PM_ASSIGNMENT_MACHINE.initial
-                        if cur == "blocked":
-                            pm_assignment_event(asg, "unblock")
-                        else:
-                            asg["status"] = PM_ASSIGNMENT_MACHINE.initial
-                            asg["updated_at"] = _now()
-                        asg.setdefault("packet", {})["auto_delegate"] = False if risk_off else asg.get(
-                            "packet", {}
-                        ).get("auto_delegate", not needs_cp)
-                    else:
-                        delegated_ok = False
-                        try:
-                            pm_assignment_event(asg, "dispatch_ok")
-                            delegated_ok = asg.get("status") == "delegated"
-                        except IllegalTransition:
-                            delegated_ok = False
-                        if delegated_ok:
-                            from .baseline_catalog import delegate_to_agent
+                if not auto_dispatch:
+                    continue
+                done = self._dispatch_external(asg, budget_remaining=budget)
+                if done["row"]["status"] == "blocked":
+                    blocked.append(aid)
+                if "handoff" in done:
+                    fleet_handoffs.append(done["handoff"])
+                if "loop_dispatch" in done:
+                    loop_dispatches.append(done["loop_dispatch"])
 
-                            catalog_agent = _catalog_agent_id_for_assignment(asg)
-                            task_description = _delegation_task_description(asg)
-                            try:
-                                delegate_to_agent(
-                                    agent_id=catalog_agent,
-                                    task_description=task_description,
-                                )
-                            except Exception as exc:
-                                # #1520: a failed delegation must not leave the assignment "delegated".
-                                asg["status"] = "proposed"
-                                asg.setdefault("packet", {})["delegation_error"] = str(exc)
-                                delegated_ok = False
-                            # #660/#644: open durable fleet handoff for multi-agent execution
-                            if delegated_ok and do_fleet:
-                                try:
-                                    from .fleet import handoff_from_pm_assignment
-
-                                    ho = handoff_from_pm_assignment(
-                                        asg,
-                                        budget_remaining=budget,
-                                        open_checkpoint=bool(asg.get("requires_checkpoint")),
-                                        base_dir=self.fleet_base_dir,
-                                        record_ledger=True,
-                                    )
-                                    if ho.get("ok"):
-                                        hid = (ho.get("handoff") or {}).get("handoff_id")
-                                        asg["fleet_handoff_id"] = hid
-                                        asg.setdefault("packet", {})["fleet_handoff_id"] = hid
-                                        if ho.get("checkpoint_id"):
-                                            asg.setdefault("packet", {})[
-                                                "fleet_checkpoint_id"
-                                            ] = ho["checkpoint_id"]
-                                        fleet_handoffs.append(
-                                            {
-                                                "assignment_id": asg.get("assignment_id"),
-                                                "handoff_id": hid,
-                                                "to_agent": (ho.get("handoff") or {}).get(
-                                                    "to_agent"
-                                                ),
-                                                "status": (ho.get("handoff") or {}).get(
-                                                    "status"
-                                                ),
-                                                "checkpoint_id": ho.get("checkpoint_id"),
-                                            }
-                                        )
-                                    elif ho.get("blocked"):
-                                        try:
-                                            pm_assignment_event(
-                                                asg,
-                                                "block",
-                                                block_reason="dispatch_failed",
-                                            )
-                                        except IllegalTransition:
-                                            pass
-                                        asg.setdefault("packet", {})["fleet_block"] = ho.get(
-                                            "error"
-                                        )
-                                        blocked.append(asg["assignment_id"])
-                                except Exception as exc:
-                                    asg.setdefault("packet", {})["fleet_error"] = str(exc)
-                            # #660/#638/#639: open durable feature/bug loop for implement/bugfix
-                            if do_loops and asg.get("status") == "delegated":
-                                try:
-                                    asg["risk_tolerance"] = status.risk_tolerance
-                                    loop_out = dispatch_loop_from_assignment(
-                                        asg,
-                                        budget_remaining=budget,
-                                        feature_loop_base_dir=self.feature_loop_base_dir,
-                                        bug_loop_base_dir=self.bug_loop_base_dir,
-                                        artifact_base_dir=self.artifact_base_dir,
-                                        budget_base_dir=self.budget_base_dir,
-                                        record_ledger=True,
-                                    )
-                                    if loop_out.get("skipped"):
-                                        asg.setdefault("packet", {})["loop_skip"] = loop_out.get(
-                                            "reason"
-                                        )
-                                    elif loop_out.get("ok") or loop_out.get("run_id"):
-                                        asg["loop_run_id"] = loop_out.get("run_id")
-                                        asg["loop_kind"] = loop_out.get("loop_kind")
-                                        asg.setdefault("packet", {})["loop_run_id"] = loop_out.get(
-                                            "run_id"
-                                        )
-                                        asg.setdefault("packet", {})["loop_kind"] = loop_out.get(
-                                            "loop_kind"
-                                        )
-                                        asg.setdefault("packet", {})["loop_stage"] = loop_out.get(
-                                            "stage"
-                                        )
-                                        if loop_out.get("loop_kind") == "artifact":
-                                            asg.setdefault("packet", {})[
-                                                "artifact_proposal_id"
-                                            ] = loop_out.get("run_id")
-                                            if loop_out.get("ask_user_question"):
-                                                asg.setdefault("packet", {})[
-                                                    "artifact_ask_user_question"
-                                                ] = loop_out["ask_user_question"]
-                                        if loop_out.get("blocked"):
-                                            try:
-                                                pm_assignment_event(
-                                                    asg,
-                                                    "block",
-                                                    block_reason="dispatch_failed",
-                                                )
-                                            except IllegalTransition:
-                                                pass
-                                            asg.setdefault("packet", {})["loop_block"] = loop_out.get(
-                                                "error"
-                                            )
-                                            blocked.append(asg["assignment_id"])
-                                        loop_dispatches.append(
-                                            {
-                                                "assignment_id": asg.get("assignment_id"),
-                                                "loop_kind": loop_out.get("loop_kind"),
-                                                "run_id": loop_out.get("run_id"),
-                                                "stage": loop_out.get("stage"),
-                                                "blocked": bool(loop_out.get("blocked")),
-                                            }
-                                        )
-                                    elif loop_out.get("blocked"):
-                                        try:
-                                            pm_assignment_event(
-                                                asg,
-                                                "block",
-                                                block_reason="dispatch_failed",
-                                            )
-                                        except IllegalTransition:
-                                            pass
-                                        asg.setdefault("packet", {})["loop_block"] = loop_out.get(
-                                            "error"
-                                        )
-                                        blocked.append(asg["assignment_id"])
-                                except Exception as exc:
-                                    asg.setdefault("packet", {})["loop_error"] = str(exc)
-            asg["ask_user_question"] = build_assignment_tui(asg)
-            new_assignments.append(asg)
-            seen.add(str(asg.get("work_id") or ""))
-
-        # merge into durable queue (replace same assignment_id if re-run)
-        by_id = {a.get("assignment_id"): a for a in self._assignments}
-        for a in new_assignments:
-            by_id[a.get("assignment_id")] = a
-        self._assignments = list(by_id.values())
-        try:
-            self._save_queue()
-        except Exception:
-            pass
+        self._save_queue()
 
         # #660 deepen: tick existing delegated loops (stage sync + complete-on-done)
         loop_ticks: list[dict[str, Any]] = []
         if tick_loops:
-            try:
-                loop_ticks = self.tick_delegated_loops(
-                    dry_run=dry_run,
-                    fetch_gates=bool(fetch_loop_gates and not dry_run),
-                    limit=max(max_assignments * 2, 10),
-                    complete_when_done=True,
-                )
-            except Exception as exc:
-                loop_ticks = [{"ok": False, "error": str(exc)}]
+            loop_ticks = self.tick_delegated_loops(
+                dry_run=dry_run,
+                fetch_gates=bool(fetch_loop_gates and not dry_run),
+                limit=max(max_assignments * 2, 10),
+                complete_when_done=True,
+            )
+        new_assignments = [self._memory_row(_row_id(a)) or a for a in new_assignments]
 
         try:
             d = _ensure_pm_dir(self.state_dir)
@@ -2332,6 +2747,7 @@ class ProjectManager:
             "loop_dispatches": loop_dispatches,
             "loop_ticks": loop_ticks,
             "promotions": promotions,
+            "reconciled": reconciled,
             "human_paused": [
                 {
                     "id": x.get("id") or x.get("number"),

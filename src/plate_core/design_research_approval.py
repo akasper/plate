@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from .state_store import CorruptStateError
 
 APPROVALS_DIR = Path(".agentic/approvals")
 MARKER_BEGIN = "<!-- PLATE-ARTIFACT-APPROVAL:BEGIN -->"
@@ -43,6 +46,7 @@ class ArtifactProposal:
     decided_by: str | None = None
     decision_note: str = ""
     actor: str = "agent"
+    dispatch_id: str | None = None  # PM dispatch idempotency key (#1605)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -197,6 +201,7 @@ def propose_artifact(
     base_dir: Path | None = None,
     budget_remaining: int | None = None,
     use_live_budget: bool = True,
+    dispatch_id: str | None = None,
 ) -> dict[str, Any]:
     """Create a pending Design or Research approval proposal.
 
@@ -235,6 +240,7 @@ def propose_artifact(
         created_at=ts,
         updated_at=ts,
         actor=actor,
+        dispatch_id=dispatch_id,
     )
     path = _path(pid, base_dir)
     path.write_text(json.dumps(rec.to_dict(), indent=2) + "\n", encoding="utf-8")
@@ -319,6 +325,26 @@ def list_proposals(
         if len(rows) >= limit:
             break
     return rows
+
+
+def find_proposal_by_dispatch_id(
+    dispatch_id: str, *, base_dir: Path | None = None
+) -> dict[str, Any] | None:
+    """Newest proposal created for a PM ``dispatch_id`` (#1605).
+
+    ``list_proposals`` skips unreadable files; here one of them could be the match, so
+    it raises ``CorruptStateError`` instead of reporting "not found".
+    """
+    for row in list_proposals(status="all", limit=sys.maxsize, base_dir=base_dir):
+        if row.get("dispatch_id") == dispatch_id:
+            return row
+    for path in _ensure(base_dir).glob("*.json"):
+        if not path.name.startswith("approved-"):
+            try:
+                json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise CorruptStateError(f"cannot read proposal at {path}: {exc}") from exc
+    return None
 
 
 def list_actionable_proposals(
