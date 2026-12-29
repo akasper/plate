@@ -7,6 +7,7 @@ import os
 import subprocess
 import unittest
 
+from plate_core.pr_gates_checks import closing_keyword_fix_message
 from plate_core.pr_gates_closing import (
     body_has_strict_closing_keyword,
     parse_fence_opener,
@@ -24,7 +25,7 @@ from tests.test_template_payload_ci_yml import _extract_github_script_for_step
 # Runs the unmodified github-script source the way actions/github-script does,
 # with a PR that has no Development-sidebar links so only the body can satisfy the gate.
 _ISSUE_LINK_GATE_HARNESS = """
-const { script, body } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const { script, body, helperAvailable } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const result = { failures: [], info: [] };
 const core = {
   info: (msg) => result.info.push(msg),
@@ -45,18 +46,26 @@ const github = {
     },
   }),
 };
+const scriptRequire = (name) => {
+  if (name === 'child_process' && !helperAvailable) {
+    throw new Error('plate_core helper unavailable');
+  }
+  return require(name);
+};
 const AsyncFunction = (async () => {}).constructor;
-new AsyncFunction('github', 'context', 'core', 'require', script)(github, context, core, require)
+new AsyncFunction('github', 'context', 'core', 'require', script)(github, context, core, scriptRequire)
   .then(() => console.log(JSON.stringify(result)))
   .catch((error) => { console.error(error); process.exit(1); });
 """
 
 
-def _run_issue_link_gate(workflow_text: str, body: str) -> dict[str, list[str]]:
+def _run_issue_link_gate(
+    workflow_text: str, body: str, *, helper_available: bool = True
+) -> dict[str, list[str]]:
     script = _extract_github_script_for_step(workflow_text, "Gate — issue links")
     proc = subprocess.run(
         ["node", "-e", _ISSUE_LINK_GATE_HARNESS],
-        input=json.dumps({"script": script, "body": body}),
+        input=json.dumps({"script": script, "body": body, "helperAvailable": helper_available}),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -200,6 +209,20 @@ class TestWorkflowIssueLinkGateExecution(unittest.TestCase):
     def test_refs_only_body_fails_gate(self):
         self._assert_gate("Refs #1585\n", None)
         self._assert_gate("References https://github.com/akasper/plate/issues/1585\n", None)
+
+    def test_refs_only_failure_never_suggests_closing_referenced_issue(self):
+        for path in workflow_paths():
+            for helper_available in (True, False):
+                with self.subTest(workflow=str(path), helper_available=helper_available):
+                    result = _run_issue_link_gate(
+                        path.read_text(encoding="utf-8"),
+                        "Refs #1585\n",
+                        helper_available=helper_available,
+                    )
+                    message = result["failures"][0]
+                    self.assertIn(closing_keyword_fix_message(), message)
+                    self.assertNotIn("1585", message)
+                    self.assertNotIn("should stay open", message)
 
     def test_closes_body_passes_gate(self):
         self._assert_gate("Closes #1585\n", "1585")
