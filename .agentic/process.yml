@@ -98,7 +98,7 @@ labels:
     fragment_contract:
       source_dir: ".agentic/releases/unreleased/"
       versioned_dir: ".agentic/releases/vX.Y.Z/"
-      required_for: "Feature and Hardening PRs that change PLATE process, templates, or agent surfaces"
+      required_for: "Every Feature and Hardening PR"
       aggregated_by: "gh plate release cut vX.Y.Z"
     extension_hook_surface:
       field: "release_checks"

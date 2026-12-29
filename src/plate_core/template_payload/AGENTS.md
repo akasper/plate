@@ -50,7 +50,7 @@ Follow the loop that matches the issue type.
 | 2 | Identify acceptance criteria, expected tests, documentation impact, and risk. |
 | 3 | Add or update tests before or alongside implementation. |
 | 4 | Implement the smallest coherent change that satisfies the issue. |
-| 5 | Update per-feature change files in `.agentic/releases/` to describe the implemented behavior and verification evidence. |
+| 5 | Update per-feature change files in `.agentic/releases/` to describe the implemented behavior and verification evidence. Every Feature and Hardening PR needs a fragment under `.agentic/releases/unreleased/<slug>.json`. |
 | 6 | If the feature includes UI changes, record a demo GIF (see [e2e-and-demo-gifs.md](agents/e2e-and-demo-gifs.md)). |
 | 7 | Determine the correct base branch using `gh plate release status` (legacy `release` for single-release repos; matching `release-*` track otherwise). Open a PR labeled `Feature` **targeting that base** (include `--base release` etc. in `gh pr create`) with `Closes #N` in the body. Complete the PR template. When using GitHub CLI, apply the type label in the `gh pr create` command itself rather than relying on a later edit step. |
 | 8 | Leave wiki-sync, release-note, and audit evidence for the human reviewer and post-merge workflows. |
