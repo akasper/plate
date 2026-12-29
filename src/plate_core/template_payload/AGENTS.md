@@ -27,6 +27,8 @@ These pages hold the full rule text moved out of the always-loaded core. Open by
 | [branch-model-and-ceremonies.md](agents/branch-model-and-ceremonies.md) | Release branches and ceremonies (plate-core reference). |
 | [pr-feedback-and-babysit.md](agents/pr-feedback-and-babysit.md) | Full PR-green babysit loop (plate-core reference). |
 
+Vetted outside references live in `.agentic/resources/registry.json`; this is not the assignable agent-endpoint `registry.yml` proposed in akasper/plate#1337.
+
 ## Authority Model
 
 The PLATE book explains doctrine and the reasons behind the method. This repository is the source of truth for the **installable template artifacts** because those files must evolve faster than a long-form book can safely absorb. When a repository artifact and book prose disagree, do not preserve both versions indefinitely. Open a corrective issue or pull request that reconciles the doctrine, the template artifact, and any migration note required for existing users.
