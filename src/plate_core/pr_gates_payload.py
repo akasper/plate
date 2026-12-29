@@ -9,7 +9,6 @@ import sys
 from .pr_gates_checks import (
     closing_keyword_fix_message,
     issue_link_gate_failure_lines,
-    suggest_issue_number_for_closing_fix,
 )
 
 
@@ -30,8 +29,7 @@ def _cmd_closing_fix_line(args: argparse.Namespace) -> int:
     if lines:
         print(lines[0])
         return 0
-    issue_num = suggest_issue_number_for_closing_fix(body)
-    print(closing_keyword_fix_message(issue_number=issue_num))
+    print(closing_keyword_fix_message())
     return 0
 
 
