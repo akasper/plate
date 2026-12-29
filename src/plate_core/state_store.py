@@ -293,6 +293,7 @@ def locked_json(
     missing_factory: Callable[[], dict[str, Any]] | None = None,
     persist: list[bool] | None = None,
     lock_timeout_sec: float = LOCK_WAIT_TIMEOUT_SEC,
+    payload_adapter: Callable[[Any], dict[str, Any]] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Load (or create) a JSON object under an exclusive lock, then atomically persist."""
     target = Path(path)
@@ -307,10 +308,18 @@ def locked_json(
 
         if target.exists():
             payload = load_strict(target)
-            if not isinstance(payload, dict):
+            if payload_adapter is not None:
+                try:
+                    data = payload_adapter(payload)
+                except CorruptStateError:
+                    raise
+                except Exception as exc:
+                    raise CorruptStateError(str(exc)) from exc
+            elif not isinstance(payload, dict):
                 _mark_corrupt(target)
                 raise CorruptStateError(f"expected JSON object at {target}")
-            data: dict[str, Any] = payload
+            else:
+                data = payload
         else:
             data = missing_factory() if missing_factory is not None else {}
             if not isinstance(data, dict):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -133,13 +134,93 @@ class TestPmCompleteAssignment1371(unittest.TestCase):
         self.pm.dispatch_loops = False
         for alias in ("run", "approve", "approve-and-run"):
             asg["status"] = "proposed"
+            asg.pop("dispatch_id", None)
+            asg.setdefault("packet", {}).pop("dispatch_id", None)
+            self.pm._assignments = [asg]
+            self.pm._save_queue()
             out = self.pm.complete_assignment(asg["assignment_id"], status=alias)
             self.assertTrue(out.get("ok"), alias)
             self.assertEqual(out.get("action"), "approve_run")
             self.assertEqual(asg["status"], "delegated")
 
+    def test_concurrent_complete_writers_preserve_both_updates(self):
+        rows = [
+            _asg("proposed", "asg-thread-1111"),
+            _asg("proposed", "asg-thread-2222"),
+        ]
+        self.pm._assignments = rows
+        self.pm._save_queue()
+
+        pm_a = ProjectManager(repo=None, state_dir=Path(self._td.name))
+        pm_b = ProjectManager(repo=None, state_dir=Path(self._td.name))
+        pm_a.dispatch_fleet = False
+        pm_a.dispatch_loops = False
+        pm_b.dispatch_fleet = False
+        pm_b.dispatch_loops = False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            out_a = pool.submit(
+                pm_a.complete_assignment, "asg-thread-1111", status="done"
+            )
+            out_b = pool.submit(
+                pm_b.complete_assignment, "asg-thread-2222", status="done"
+            )
+            self.assertTrue(out_a.result()["ok"])
+            self.assertTrue(out_b.result()["ok"])
+
+        reloaded = ProjectManager(repo=None, state_dir=Path(self._td.name))
+        by_id = {row["assignment_id"]: row for row in reloaded.list_queue()}
+        self.assertEqual(by_id["asg-thread-1111"]["status"], "done")
+        self.assertEqual(by_id["asg-thread-2222"]["status"], "done")
+
+    def test_dispatch_intent_is_persisted_before_external_dispatch(self):
+        asg = assign_work(
+            {"id": "1", "title": "Work", "type": "feature"},
+            risk_tolerance="off",
+            budget_remaining=50_000,
+        )
+        self.pm._assignments = [asg]
+        self.pm.dispatch_fleet = False
+        self.pm.dispatch_loops = False
+        out = self.pm.approve_and_run_assignment(
+            asg["assignment_id"],
+            dispatch_fleet=False,
+            dispatch_loops=False,
+        )
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["assignment"].get("dispatch_id"))
+
+        reloaded = ProjectManager(repo=None, state_dir=Path(self._td.name))
+        row = reloaded.list_queue(limit=10)[0]
+        self.assertEqual(row["dispatch_id"], out["assignment"]["dispatch_id"])
+
+        again = reloaded.approve_and_run_assignment(
+            row["assignment_id"],
+            dispatch_fleet=False,
+            dispatch_loops=False,
+        )
+        self.assertEqual(again["action"], "already_delegated")
+
 
 class TestPmAssignmentHelpers1371(unittest.TestCase):
+    def test_legacy_list_queue_loads_and_is_migrated_under_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pm_dir = Path(tmp) / "pm"
+            pm_dir.mkdir(parents=True)
+            row = _asg("proposed", "asg-legacy-list")
+            (pm_dir / "queue.json").write_text(
+                json.dumps([row], indent=2) + "\n",
+                encoding="utf-8",
+            )
+            pm = ProjectManager(repo=None, state_dir=pm_dir)
+            self.assertEqual(pm.list_queue()[0]["assignment_id"], "asg-legacy-list")
+
+            pm_again = ProjectManager(repo=None, state_dir=pm_dir)
+            payload = json.loads((pm_dir / "queue.json").read_text(encoding="utf-8"))
+            self.assertIsInstance(payload, dict)
+            self.assertEqual(payload["assignments"][0]["assignment_id"], "asg-legacy-list")
+            self.assertEqual(pm_again.list_queue()[0]["assignment_id"], "asg-legacy-list")
+
     def test_resolve_assignment_id_exact_and_unique_prefix(self):
         rows = [_asg("proposed", "asg-abc99999")]
         found, err = resolve_pm_assignment_id(rows, "asg-abc99999")

@@ -28,6 +28,8 @@ from .state_store import (
     IllegalTransition,
     Machine,
     assert_terminal_states_have_no_outgoing,
+    atomic_write_json,
+    file_lock,
     load_strict,
     locked_json,
 )
@@ -986,38 +988,60 @@ class ProjectManager:
         if not path.exists():
             return []
         try:
-            data = load_strict(path)
+            # queue.json.lock is exclusive and not re-entrant. Load, migrate,
+            # and heal the payload while holding this lock; never use a separate
+            # unlocked load_strict/read followed by locked_json.
+            with file_lock(path):
+                data = load_strict(path)
+                if isinstance(data, list):
+                    data = {"updated_at": _now(), "assignments": data}
+                    atomic_write_json(path, data)
+                elif not isinstance(data, dict):
+                    raise CorruptStateError(f"expected PM queue object or legacy list at {path}")
+                rows = data.get("assignments") or []
+                out = [r for r in rows if isinstance(r, dict)]
+                changed = isinstance(data.get("assignments"), list) is False
+                for r in out:
+                    if normalize_pm_assignment_row_on_load(r):
+                        changed = True
+                    if migrate_legacy_risk_off_blocked_assignment(r):
+                        changed = True
+                    if quarantine_unknown_pm_assignment_status(r):
+                        changed = True
+                if changed:
+                    data["updated_at"] = _now()
+                    data["assignments"] = out
+                    atomic_write_json(path, data)
+                return out
         except CorruptStateError:
             raise
         except Exception:
             return []
-        if isinstance(data, dict):
-            rows = data.get("assignments") or []
-        elif isinstance(data, list):
-            rows = data
-        else:
-            rows = []
-        out = [r for r in rows if isinstance(r, dict)]
-        # Heal pre-#890 queue rows blocked solely for risk=off → proposed (#889/#660)
-        changed = False
-        for r in out:
-            if normalize_pm_assignment_row_on_load(r):
-                changed = True
-            if migrate_legacy_risk_off_blocked_assignment(r):
-                changed = True
-            if quarantine_unknown_pm_assignment_status(r):
-                changed = True
-        if changed:
-            try:
-                def _queue_factory() -> dict[str, Any]:
-                    return {"updated_at": _now(), "assignments": []}
 
-                with locked_json(path, missing_factory=_queue_factory) as data:
-                    data["updated_at"] = _now()
-                    data["assignments"] = out
-            except Exception:
-                pass
-        return out
+    def _queue_payload_adapter(self, payload: Any) -> dict[str, Any]:
+        if isinstance(payload, dict):
+            return payload
+        if isinstance(payload, list):
+            return {"updated_at": _now(), "assignments": payload}
+        raise CorruptStateError("expected PM queue object or legacy list")
+
+    def _sync_assignments(self, rows: list[dict[str, Any]]) -> None:
+        self._assignments = rows
+
+    def _read_locked_assignments(self) -> list[dict[str, Any]]:
+        path = self._queue_path()
+
+        def _empty_queue() -> dict[str, Any]:
+            return {"updated_at": _now(), "assignments": self._assignments}
+
+        with locked_json(
+            path,
+            missing_factory=_empty_queue,
+            payload_adapter=self._queue_payload_adapter,
+            persist=[False],
+        ) as data:
+            rows = data.get("assignments")
+            return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
     def _save_queue(self) -> None:
         path = self._queue_path()
@@ -1027,9 +1051,24 @@ class ProjectManager:
 
         # ``queue.json.lock`` is exclusive and not re-entrant: do not call _save_queue
         # (or other locked_json users on this path) from inside another locked_json hold.
-        with locked_json(path, missing_factory=_empty_queue) as data:
+        with locked_json(
+            path,
+            missing_factory=_empty_queue,
+            payload_adapter=self._queue_payload_adapter,
+        ) as data:
             data["updated_at"] = _now()
-            data["assignments"] = self._assignments
+            rows = data.get("assignments")
+            if not isinstance(rows, list):
+                rows = []
+            by_id = {
+                str(row.get("assignment_id")): row
+                for row in rows
+                if isinstance(row, dict) and row.get("assignment_id")
+            }
+            for row in self._assignments:
+                if isinstance(row, dict) and row.get("assignment_id"):
+                    by_id[str(row["assignment_id"])] = row
+            data["assignments"] = list(by_id.values())
 
     def list_queue(
         self,
@@ -1116,13 +1155,32 @@ class ProjectManager:
                 if not dry_run:
                     event = "cancel" if cp_st == "cancelled" else "block"
                     br = None if cp_st == "cancelled" else "checkpoint_rejected"
-                    try:
-                        pm_assignment_event(asg, event, block_reason=br)
-                    except IllegalTransition:
-                        pass
-                    else:
-                        asg.setdefault("packet", {})["checkpoint_decision"] = cp_st
-                        changed = True
+                    path = self._queue_path()
+
+                    def _empty_queue() -> dict[str, Any]:
+                        return {"updated_at": _now(), "assignments": self._assignments}
+
+                    with locked_json(
+                        path,
+                        missing_factory=_empty_queue,
+                        payload_adapter=self._queue_payload_adapter,
+                    ) as data:
+                        rows = data.get("assignments")
+                        if isinstance(rows, list):
+                            reloaded, _ = resolve_pm_assignment_id(
+                                rows, str(asg.get("assignment_id") or "")
+                            )
+                            if reloaded is not None:
+                                try:
+                                    pm_assignment_event(reloaded, event, block_reason=br)
+                                except IllegalTransition:
+                                    pass
+                                else:
+                                    reloaded.setdefault("packet", {})["checkpoint_decision"] = cp_st
+                                    changed = True
+                                    asg = reloaded
+                        data["updated_at"] = _now()
+                        data["assignments"] = rows
                 results.append(
                     {
                         "assignment_id": asg.get("assignment_id"),
@@ -1160,19 +1218,45 @@ class ProjectManager:
                 results.append(row)
                 continue
 
-            try:
-                pm_assignment_event(asg, "dispatch_ok")
-            except IllegalTransition:
-                results.append(
-                    {
-                        "assignment_id": asg.get("assignment_id"),
-                        "ok": False,
-                        "error": f"cannot promote from {asg.get('status')!r}",
-                    }
-                )
+            path = self._queue_path()
+
+            def _empty_queue() -> dict[str, Any]:
+                return {"updated_at": _now(), "assignments": self._assignments}
+
+            dispatch_intent = str(uuid.uuid4())
+            promoted = False
+            with locked_json(
+                path,
+                missing_factory=_empty_queue,
+                payload_adapter=self._queue_payload_adapter,
+            ) as data:
+                rows = data.get("assignments")
+                if isinstance(rows, list):
+                    reloaded, _ = resolve_pm_assignment_id(
+                        rows, str(asg.get("assignment_id") or "")
+                    )
+                    if reloaded is not None:
+                        try:
+                            pm_assignment_event(reloaded, "dispatch_ok")
+                        except IllegalTransition:
+                            results.append(
+                                {
+                                    "assignment_id": reloaded.get("assignment_id"),
+                                    "ok": False,
+                                    "error": f"cannot promote from {reloaded.get('status')!r}",
+                                }
+                            )
+                        else:
+                            reloaded.setdefault("packet", {})["checkpoint_decision"] = "approved"
+                            reloaded["dispatch_id"] = dispatch_intent
+                            reloaded.setdefault("packet", {})["dispatch_id"] = dispatch_intent
+                            asg = reloaded
+                            promoted = True
+                            changed = True
+                data["updated_at"] = _now()
+                data["assignments"] = rows
+            if not promoted:
                 continue
-            asg.setdefault("packet", {})["checkpoint_decision"] = "approved"
-            changed = True
 
             if do_fleet:
                 try:
@@ -1245,7 +1329,15 @@ class ProjectManager:
             results.append(row)
 
         if changed and not dry_run:
+            for index, memory_row in enumerate(self._assignments):
+                if (
+                    isinstance(memory_row, dict)
+                    and memory_row.get("assignment_id") == asg.get("assignment_id")
+                ):
+                    self._assignments[index] = asg
+                    break
             self._save_queue()
+            self._sync_assignments(self._read_locked_assignments())
         return results
 
     def approve_and_run_assignment(
@@ -1331,16 +1423,72 @@ class ProjectManager:
             except Exception:
                 budget_remaining = None
 
-        try:
-            pm_assignment_event(found, "dispatch_ok")
-        except IllegalTransition as exc:
-            return pm_assignment_transition_error(found, "dispatch_ok", exc)
-        pkt = found.setdefault("packet", {})
-        pkt["auto_delegate"] = True
-        pkt["human_approved"] = True
-        pkt["approved_at"] = _now()
-        if note:
-            pkt["approval_note"] = note
+        path = self._queue_path()
+
+        def _empty_queue() -> dict[str, Any]:
+            return {"updated_at": _now(), "assignments": self._assignments}
+
+        dispatch_intent: str | None = None
+        with locked_json(
+            path,
+            missing_factory=_empty_queue,
+            payload_adapter=self._queue_payload_adapter,
+        ) as data:
+            rows = data.get("assignments")
+            if not isinstance(rows, list):
+                rows = []
+                data["assignments"] = rows
+            disk_ids = {
+                str(row.get("assignment_id"))
+                for row in rows
+                if isinstance(row, dict) and row.get("assignment_id")
+            }
+            for memory_row in self._assignments:
+                aid = str(memory_row.get("assignment_id") or "")
+                if aid and aid not in disk_ids:
+                    rows.append(memory_row)
+                    disk_ids.add(aid)
+            found, resolve_err = resolve_pm_assignment_id(rows, assignment_id)
+            if resolve_err:
+                return resolve_err
+            assert found is not None
+            cur = str(found.get("status") or "")
+            if cur in ("done", "cancelled"):
+                return {
+                    "ok": False,
+                    "error": f"assignment already terminal: {cur}",
+                    "assignment": found,
+                }
+            if cur == "delegated":
+                if found.get("dispatch_id"):
+                    return {
+                        "ok": True,
+                        "action": "already_delegated",
+                        "assignment": found,
+                        "dispatch_id": found.get("dispatch_id"),
+                        "note": "dispatch already recorded; external work is not dispatched twice",
+                    }
+                return {
+                    "ok": True,
+                    "action": "already_delegated",
+                    "assignment": found,
+                    "note": "already delegated; tick loops / complete when done",
+                }
+            try:
+                pm_assignment_event(found, "dispatch_ok")
+            except IllegalTransition as exc:
+                return pm_assignment_transition_error(found, "dispatch_ok", exc)
+            pkt = found.setdefault("packet", {})
+            pkt["auto_delegate"] = True
+            pkt["human_approved"] = True
+            pkt["approved_at"] = _now()
+            if note:
+                pkt["approval_note"] = note
+            dispatch_intent = str(uuid.uuid4())
+            found["dispatch_id"] = dispatch_intent
+            pkt["dispatch_id"] = dispatch_intent
+            data["updated_at"] = _now()
+            data["assignments"] = rows
 
         out: dict[str, Any] = {
             "ok": True,
@@ -1428,7 +1576,41 @@ class ProjectManager:
                 found["status"] = "proposed"
                 pkt["delegation_error"] = str(exc)
 
-        self._save_queue()
+        # Dispatch intent was persisted before any external fleet/loop call.
+        # Reconcile the durable row after external calls; a crash/reload will
+        # see the intent and refuse to dispatch the same assignment twice.
+        with locked_json(
+            path,
+            missing_factory=_empty_queue,
+            payload_adapter=self._queue_payload_adapter,
+        ) as data:
+            rows = data.get("assignments")
+            if isinstance(rows, list):
+                reconciled, _ = resolve_pm_assignment_id(rows, assignment_id)
+                if reconciled is not None and reconciled.get("dispatch_id") == dispatch_intent:
+                    reconciled["status"] = found.get("status", reconciled.get("status"))
+                    reconciled["updated_at"] = found.get("updated_at", reconciled.get("updated_at"))
+                    reconciled["packet"] = found.setdefault("packet", {})
+                    for key in (
+                        "fleet_handoff_id",
+                        "loop_run_id",
+                        "loop_kind",
+                        "risk_tolerance",
+                        "delegation_error",
+                    ):
+                        if key in found:
+                            reconciled[key] = found[key]
+                    data["assignments"] = rows
+            data["updated_at"] = _now()
+        aid = str(found.get("assignment_id") or "")
+        for memory_row in self._assignments:
+            if isinstance(memory_row, dict) and str(memory_row.get("assignment_id") or "") == aid:
+                durable_found = dict(found)
+                if isinstance(found.get("packet"), dict):
+                    durable_found["packet"] = dict(found["packet"])
+                memory_row.clear()
+                memory_row.update(durable_found)
+        self._sync_assignments(self._read_locked_assignments())
         out["assignment"] = found
         _ledger_pm(
             "pm_approve_run",
@@ -1471,28 +1653,102 @@ class ProjectManager:
                 f"or approve aliases {', '.join(sorted(PM_APPROVE_RUN_ALIASES))}",
                 "allowed_statuses": sorted(PM_COMPLETE_STATUS_TO_EVENT.keys()),
             }
-        found, resolve_err = resolve_pm_assignment_id(self._assignments, assignment_id)
-        if resolve_err:
-            return resolve_err
-        assert found is not None
-        try:
-            normalize_pm_assignment_status(str(found.get("status") or ""))
-        except IllegalTransition as exc:
-            return pm_assignment_transition_error(found, event, exc)
-        try:
-            pm_assignment_event(found, event)
-        except IllegalTransition as exc:
-            return pm_assignment_transition_error(found, event, exc)
-        if note:
-            found.setdefault("packet", {})["completion_note"] = note
-        self._save_queue()
-        _ledger_pm(
-            "pm_complete_assignment",
-            st,
-            note or f"assignment {assignment_id} → {st}",
-            metadata={"assignment_id": found.get("assignment_id"), "work_id": found.get("work_id")},
+        path = self._queue_path()
+        original_row: dict[str, Any] | None = next(
+            (
+                row
+                for row in self._assignments
+                if isinstance(row, dict)
+                and str(row.get("assignment_id") or "") == str(assignment_id)
+            ),
+            None,
         )
-        return {"ok": True, "assignment": found}
+
+        def _empty_queue() -> dict[str, Any]:
+            return {"updated_at": _now(), "assignments": self._assignments}
+
+        outcome: dict[str, Any] | None = None
+        with locked_json(
+            path,
+            missing_factory=_empty_queue,
+            payload_adapter=self._queue_payload_adapter,
+        ) as data:
+            rows = data.get("assignments")
+            if not isinstance(rows, list):
+                rows = []
+                data["assignments"] = rows
+            disk_ids = {
+                str(row.get("assignment_id"))
+                for row in rows
+                if isinstance(row, dict) and row.get("assignment_id")
+            }
+            for memory_row in self._assignments:
+                aid = str(memory_row.get("assignment_id") or "")
+                if aid and aid not in disk_ids:
+                    rows.append(memory_row)
+                    disk_ids.add(aid)
+            found, resolve_err = resolve_pm_assignment_id(rows, assignment_id)
+            if resolve_err:
+                outcome = resolve_err
+            else:
+                assert found is not None
+                try:
+                    normalize_pm_assignment_status(str(found.get("status") or ""))
+                except IllegalTransition as exc:
+                    outcome = pm_assignment_transition_error(found, event, exc)
+                else:
+                    try:
+                        pm_assignment_event(found, event)
+                    except IllegalTransition as exc:
+                        outcome = pm_assignment_transition_error(found, event, exc)
+                    else:
+                        if note:
+                            found.setdefault("packet", {})["completion_note"] = note
+                        data["updated_at"] = _now()
+                        outcome = {"ok": True, "assignment": found}
+            data["assignments"] = rows
+
+        if outcome and outcome.get("ok"):
+            found = outcome["assignment"]
+            aid = str(found.get("assignment_id") or "")
+            if original_row is not None:
+                durable_found = dict(found)
+                if isinstance(found.get("packet"), dict):
+                    durable_found["packet"] = dict(found["packet"])
+                original_row.clear()
+                original_row.update(durable_found)
+            for memory_row in self._assignments:
+                if isinstance(memory_row, dict) and str(memory_row.get("assignment_id") or "") == aid:
+                    durable_found = dict(found)
+                    if isinstance(found.get("packet"), dict):
+                        durable_found["packet"] = dict(found["packet"])
+                    memory_row.clear()
+                    memory_row.update(durable_found)
+            disk_rows = self._read_locked_assignments()
+            if original_row is not None:
+                merged = []
+                seen = False
+                for disk_row in disk_rows:
+                    if str(disk_row.get("assignment_id") or "") == aid:
+                        merged.append(original_row)
+                        seen = True
+                    else:
+                        merged.append(disk_row)
+                if not seen:
+                    merged.append(original_row)
+                self._sync_assignments(merged)
+        assert outcome is not None
+        if outcome.get("ok"):
+            _ledger_pm(
+                "pm_complete_assignment",
+                st,
+                note or f"assignment {assignment_id} → {st}",
+                metadata={
+                    "assignment_id": outcome.get("assignment", {}).get("assignment_id"),
+                    "work_id": outcome.get("assignment", {}).get("work_id"),
+                },
+            )
+        return outcome
 
     def tick_delegated_loops(
         self,
