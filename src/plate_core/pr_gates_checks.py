@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .pr_gates_closing import body_has_strict_closing_keyword, parse_strict_closing_issue_numbers
+from .pr_gates_closing import body_has_strict_closing_keyword
 from .pr_gates_contract import (
     HARDENING_RELEASE_FRAGMENT_FAILURE_LINES,
     RELEASE_FRAGMENT_PATH_RE,
@@ -34,8 +34,6 @@ PR_TYPE_BY_LOWER = {name.lower(): name for name in PR_TYPE_LABELS}
 FRAGMENT_REQUIRED_PR_TYPES: frozenset[str] = frozenset({"Feature", "Hardening"})
 ALLOWED_TIER_LABELS = frozenset({"tier:T0", "tier:T1", "tier:T2", "tier:T3"})
 AREA_LABEL_RE = re.compile(r"^area:", re.IGNORECASE)
-LOOSE_ISSUE_REF_RE = re.compile(r"#(\d+)\b")
-REFS_ISSUE_RE = re.compile(r"\bRefs\s+#(\d+)\b", re.IGNORECASE)
 TRACK_LABEL_TO_BRANCH = {"Major": "release-major", "Minor": "release-minor", "Patch": "release-patch"}
 MAIN_SOURCE_OVERRIDE_LABEL = "main-source-override"
 ALLOWED_MAIN_SOURCE_HEAD_BRANCHES = frozenset(
@@ -62,25 +60,12 @@ def pr_type_matches(labels: list[str]) -> list[str]:
     return [PR_TYPE_BY_LOWER[name.lower()] for name in labels if name.lower() in PR_TYPE_BY_LOWER]
 
 
-def closing_keyword_fix_message(*, issue_number: int | None = None) -> str:
-    if issue_number is not None:
-        return f'Add "Closes #{issue_number}" to the PR body.'
-    return 'Add "Closes #N" to the PR body (replace N with the issue this PR resolves).'
-
-
-def suggest_issue_number_for_closing_fix(body: str | None) -> int | None:
-    """Prefer explicit Refs #N, else the first bare #N in stripped body."""
-    text = body or ""
-    ref = REFS_ISSUE_RE.search(text)
-    if ref:
-        return int(ref.group(1))
-    nums = parse_strict_closing_issue_numbers(text)
-    if nums:
-        return nums[0]
-    loose = LOOSE_ISSUE_REF_RE.search(text)
-    if loose:
-        return int(loose.group(1))
-    return None
+def closing_keyword_fix_message() -> str:
+    """Never name an issue from the body: a mentioned issue is not necessarily resolved by the PR."""
+    return (
+        "Add a closing keyword (`Closes #N`, `Fixes #N`, or `Resolves #N`) to the PR body, where #N is the issue this PR actually resolves; "
+        "`Refs` / `References` do not count. Otherwise link that issue in the Development sidebar, or apply the `no-issue` label if this PR resolves no tracked issue."
+    )
 
 
 def requires_strict_closing_keyword(labels: list[str]) -> bool:
@@ -241,8 +226,7 @@ def check_strict_closing_keyword(
         return None
     if body_has_strict_closing_keyword(body, owner=owner, repo=repo):
         return None
-    issue_num = suggest_issue_number_for_closing_fix(body)
-    return GateFailure("closing_keyword", closing_keyword_fix_message(issue_number=issue_num))
+    return GateFailure("closing_keyword", closing_keyword_fix_message())
 
 
 def resolve_expected_integration_base(
@@ -439,8 +423,7 @@ def issue_link_gate_failure_lines(
         return None
     if body_has_strict_closing_keyword(body, owner=owner, repo=repo):
         return None
-    issue_num = suggest_issue_number_for_closing_fix(body)
-    return [closing_keyword_fix_message(issue_number=issue_num)]
+    return [closing_keyword_fix_message()]
 
 
 def preflight_report_dict(

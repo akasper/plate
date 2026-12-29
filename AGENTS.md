@@ -159,7 +159,7 @@ Every issue must close with a traceable artifact. For most issue types this is a
 | `Epic` | Wiki summary in `docs/wiki/` or epic comment summarizing child outcomes | `Documentation` |
 | `Release` | Aggregated `.agentic/releases/vX.Y.Z/` directory + tag + GitHub Release | `Documentation` |
 
-When GitHub's native closing keyword (`Closes #N`, `Fixes #N`, `Resolves #N`) is present in the PR body and the PR merges to the default branch, GitHub automatically closes the linked issue. **Always include a closing keyword in the PR body** when a PR is the intended closure path. This is enforced by `.github/workflows/pr-issue-link-check.yml` (warning gate). `Task` issues are exempt when they close via the Task completion comment instead.
+When GitHub's native closing keyword (`Closes #N`, `Fixes #N`, `Resolves #N`) is present in the PR body and the PR merges to the default branch, GitHub automatically closes the linked issue. **Always include a closing keyword in the PR body** when the PR is the intended closure path. This is enforced by `.github/workflows/plate-pr-gates.yml`. A Development sidebar link also satisfies the gate. `Refs #N` and `References #N` are informational only and do not satisfy it. `Task` issues are exempt when they close via the Task completion comment instead.
 
 Before closing any issue through an agent-run implementation or answer flow, post a final comment that includes a structured usage block:
 

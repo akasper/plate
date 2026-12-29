@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -152,6 +153,67 @@ class PlatePrGatesRuntimeUnavailableTests(unittest.TestCase):
                     )
                     self.assertEqual(code_warn, 0, msg=out_warn)
                     self.assertIn(f"::warning title={title} (warn-only)::", out_warn)
+
+    @unittest.skipUnless(shutil.which("bash"), "bash required")
+    def test_reviewer_model_step_enforces_unless_variable_is_warn(self) -> None:
+        def body(author: str, reviewer: str) -> str:
+            return (
+                "## Agent review models\n\n| Role | Model |\n|---|---|\n"
+                f"| **Author model** | {author} |\n| **Reviewer model** | {reviewer} |\n"
+            )
+
+        distinct = body("claude-opus-5.6", "copilot")
+        same = body("claude-opus-5.6", "claude-opus-5.6")
+        missing = "## Summary\n\nNo model table.\n"
+        cases = (
+            ("distinct", distinct, None, 0),
+            ("missing", missing, None, 1),
+            ("same", same, None, 1),
+            ("missing, empty variable", missing, "", 1),
+            ("missing, other value", missing, "off", 1),
+            ("missing, warn", missing, "warn", 0),
+            ("same, warn", same, "warn", 0),
+        )
+        for path in workflow_paths(REPO_ROOT):
+            workflow = path.read_text(encoding="utf-8")
+            self.assertIn(
+                "PLATE_REVIEWER_MODEL_GATE: ${{ vars.PLATE_REVIEWER_MODEL_GATE }}", workflow
+            )
+            script = _extract_step_run_block(workflow, "Gate — reviewer model").replace(
+                "${{ github.event.pull_request.number }}", "1"
+            )
+            for name, pr_body, variable, expected in cases:
+                with self.subTest(workflow=path, case=name), tempfile.TemporaryDirectory() as tmpdir:
+                    tmp = Path(tmpdir)
+                    (tmp / "gh").write_text(
+                        '#!/bin/sh\nprintf \'%s\' "$STUB_PR_BODY"\n', encoding="utf-8"
+                    )
+                    (tmp / "python3").write_text(
+                        f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8"
+                    )
+                    for stub in ("gh", "python3"):
+                        (tmp / stub).chmod(0o755)
+                    env = {
+                        **os.environ,
+                        "PATH": f"{tmp}:{os.environ.get('PATH', '')}",
+                        "GITHUB_WORKSPACE": str(REPO_ROOT),
+                        "GITHUB_REPOSITORY": "owner/repo",
+                        "STUB_PR_BODY": pr_body,
+                    }
+                    env.pop("PLATE_REVIEWER_MODEL_GATE", None)
+                    if variable is not None:
+                        env["PLATE_REVIEWER_MODEL_GATE"] = variable
+                    proc = subprocess.run(
+                        [str(shutil.which("bash")), "-c", script],
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                    )
+                    out = proc.stdout + proc.stderr
+                    self.assertEqual(proc.returncode, expected, msg=out)
+                    if variable == "warn":
+                        self.assertIn("downgraded by PLATE_REVIEWER_MODEL_GATE=warn", out)
+                        self.assertIn("::warning title=Reviewer model (warn-only)::", out)
 
     def test_mark_implemented_stays_warn_only_post_merge_side_effect(self) -> None:
         self.assertIn(

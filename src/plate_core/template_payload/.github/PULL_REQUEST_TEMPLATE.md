@@ -29,9 +29,20 @@
 
 <!-- Commands run, tests added, or manual checks — one line per check; no pasted log dumps. -->
 
+## Agent review models
+
+<!-- Required: the reviewer-model gate fails when a row is empty or both models are the same.
+     Use the agent model id, `human` for human-only work, or `copilot` for GitHub Copilot code review. -->
+
+| Role | Model |
+|---|---|
+| **Author model** | |
+| **Reviewer model** | |
+
 ## Links
 
 - `Closes #N` (or `Fixes #N` / `Resolves #N`) when merge should close an issue — required for Feature, Bug, and issue-driven Documentation PRs unless `no-issue` applies
+- `Refs #N` / `References #N` are informational only and do not satisfy the linked-issue gate
 - Apply exactly one PR type label: `Bug`, `Feature`, `Documentation`, `Feedback Response`, or `Hardening` (see comment at top of this file)
 - Feature and Hardening PRs: add or update a per-feature change file under `.agentic/releases/` (unreleased fragment or version directory)
 

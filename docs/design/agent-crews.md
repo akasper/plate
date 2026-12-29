@@ -103,7 +103,7 @@ Ledger fields that support this observation (when recorded): `tier`, `hardware`,
 [#1327](https://github.com/akasper/plate/issues/1327) requires a reviewer that is **never the same model** and ideally a **different provider**. Implementation ([#1334](https://github.com/akasper/plate/issues/1334)):
 
 - PR template **Agent review models** table (author vs reviewer); **`copilot`** is allowed for GitHub Copilot review.
-- `plate_core.pr_reviewer_model_gate` / **pr-gates**: **warn-only** in the first release (missing table, same model id, or shared provider); **`--enforce`** can block same-model later.
+- `plate_core.pr_reviewer_model_gate` / **pr-gates**: **fails** on missing model rows or the same model id ([#1578](https://github.com/akasper/plate/issues/1578)); a shared provider only warns. Set repository variable **`PLATE_REVIEWER_MODEL_GATE=warn`** to downgrade failures to warnings.
 - **Human merge approval** is unchanged.
 
 Router-level fingerprint rules: [agent-crews-resource-router.md](agent-crews-resource-router.md#router-inputs).
