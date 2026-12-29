@@ -29,8 +29,8 @@ third-party adoption.
 Add one row per run to the table below. A run record requires:
 
 - **Repository:** the repository used for the run
-- **Outcome:** whether the run completed, failed, or was blocked, and a concise
-  result
+- **Outcome:** one value from the [outcome vocabulary](#outcome-vocabulary) and
+  a concise result
 
 The following fields are optional but recommended when available:
 
@@ -40,8 +40,18 @@ The following fields are optional but recommended when available:
 - **Evidence:** links to issues, pull requests, logs, or a dedicated run record
 - **Notes:** failures, skips, blockers, and any assistance received
 
-Use an honest outcome vocabulary: `completed`, `failed`, `blocked`, or
-`skipped`. Do not upgrade a synthetic, offline, or operator-assisted run into
+### Outcome vocabulary
+
+Use exactly one of these values:
+
+- `completed`: the flow ran end to end
+- `failed`: the flow started but ended in an error or an incorrect result
+- `blocked`: the flow could not start or continue because of an unmet
+  prerequisite or external dependency
+- `skipped`: a planned run was deliberately not attempted; give the reason in
+  Notes
+
+Do not upgrade a synthetic, offline, or operator-assisted run into
 live third-party evidence.
 
 ## Run records
