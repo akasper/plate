@@ -21,9 +21,8 @@ The #1070 / #654 adoption criteria still require the external proof described in
 1-3 independent third-party adopters completing the live flow.
 
 The external run total remains 1-3 even when dogfood runs are present.
-Dogfood evidence is additive only and must not be counted as rehearsal or as
-third-party adoption unless a record explicitly demonstrates that it meets the
-external-adopter definition.
+Dogfood evidence is additive only and must never be counted as rehearsal or as
+third-party adoption.
 
 ## Recording convention
 
@@ -47,8 +46,8 @@ live third-party evidence.
 
 ## Run records
 
-| Date | Repository | Outcome | Timing | Evidence | Notes |
-|---|---|---|---|---|---|
+| Date | Repository | Outcome | Timing | Operator | Evidence | Notes |
+|---|---|---|---|---|---|---|
 
 Rows that are inserted below this heading must describe real, verifiable runs.
 The table is intentionally empty until such a run is recorded.
