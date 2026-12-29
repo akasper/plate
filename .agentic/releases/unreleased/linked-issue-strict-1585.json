@@ -1,0 +1,22 @@
+{
+  "slug": "linked-issue-strict-1585",
+  "change_type": "fix",
+  "surface": ".github/workflows/plate-pr-gates.yml (issue links gate) + template payload copy, PR template, and AGENTS.md",
+  "summary": "The linked-issue gate no longer accepts a PR body with only `Refs #N` or `References #N`; PRs need a closing keyword (`Closes`, `Fixes`, or `Resolves #N`), a Development-sidebar link, or the `no-issue` label.",
+  "migration_impact": "After consumers refresh plate-pr-gates.yml, Feature, Bug, Hardening, and Documentation PRs whose body has only `Refs #N` / `References #N` fail the pr-gates check. Add `Closes #N`, `Fixes #N`, or `Resolves #N` to the body, link the issue in the Development sidebar, or apply the `no-issue` label when no tracked work is resolved. Refs lines may stay alongside any of these.",
+  "migration_guidance": [
+    "1. Run `gh plate import-payload` after upgrading plate-core to refresh `.github/workflows/plate-pr-gates.yml` and the PR template.",
+    "2. In open PRs that have only `Refs #N` / `References #N`, add a closing keyword when merge should close the issue, or a Development-sidebar link when the issue should stay open.",
+    "3. Use the `no-issue` label only for PRs that intentionally do not resolve tracked work.",
+    "4. Update any PR-body automation that relied on `Refs #N` to satisfy the gate."
+  ],
+  "agent_notes": "Never rely on `Refs #N` / `References #N` to pass the linked-issue gate; they are informational only. Put `Closes #N` in the PR body, or use a Development-sidebar link when the issue must stay open.",
+  "breaking": false,
+  "links": [
+    "#1585",
+    "#1621"
+  ],
+  "verification": [
+    "tests/test_pr_gates_closing.py::TestWorkflowIssueLinkGateExecution"
+  ]
+}

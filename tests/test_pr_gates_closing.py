@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 import unittest
 
 from plate_core.pr_gates_closing import (
@@ -16,6 +19,53 @@ from plate_core.pr_gates_contract import (
     validate_sidebar_link_replay_contract,
     workflow_paths,
 )
+from tests.test_template_payload_ci_yml import _extract_github_script_for_step
+
+# Runs the unmodified github-script source the way actions/github-script does,
+# with a PR that has no Development-sidebar links so only the body can satisfy the gate.
+_ISSUE_LINK_GATE_HARNESS = """
+const { script, body } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const result = { failures: [], info: [] };
+const core = {
+  info: (msg) => result.info.push(msg),
+  warning: () => {},
+  setFailed: (msg) => result.failures.push(msg),
+};
+const context = {
+  eventName: 'pull_request',
+  repo: { owner: 'akasper', repo: 'plate' },
+  payload: { pull_request: { number: 1, body, labels: [{ name: 'Bug' }] } },
+};
+const github = {
+  graphql: async () => ({
+    repository: {
+      pullRequest: {
+        timelineItems: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      },
+    },
+  }),
+};
+const AsyncFunction = (async () => {}).constructor;
+new AsyncFunction('github', 'context', 'core', 'require', script)(github, context, core, require)
+  .then(() => console.log(JSON.stringify(result)))
+  .catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+def _run_issue_link_gate(workflow_text: str, body: str) -> dict[str, list[str]]:
+    script = _extract_github_script_for_step(workflow_text, "Gate — issue links")
+    proc = subprocess.run(
+        ["node", "-e", _ISSUE_LINK_GATE_HARNESS],
+        input=json.dumps({"script": script, "body": body}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "GITHUB_WORKSPACE": str(workflow_paths()[0].parents[2])},
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"issue-link gate script crashed: {proc.stderr}")
+    return json.loads(proc.stdout)
 
 
 class TestStrictClosingKeywords(unittest.TestCase):
@@ -129,6 +179,33 @@ class TestWorkflowContracts1231(unittest.TestCase):
             ):
                 errors = validator(text)
                 self.assertEqual(errors, [], msg=f"{path}: {errors}")
+
+
+class TestWorkflowIssueLinkGateExecution(unittest.TestCase):
+    def _assert_gate(self, body: str, linked: str | None) -> None:
+        for path in workflow_paths():
+            with self.subTest(workflow=str(path), body=body):
+                result = _run_issue_link_gate(path.read_text(encoding="utf-8"), body)
+                if linked is None:
+                    self.assertEqual(len(result["failures"]), 1, msg=result)
+                    self.assertIn("No linked issue detected", result["failures"][0])
+                    self.assertNotIn("Issue link requirement satisfied.", result["info"])
+                else:
+                    self.assertEqual(result["failures"], [])
+                    self.assertIn(
+                        f"Development sidebar or closing-reference issues found: {linked}",
+                        result["info"],
+                    )
+
+    def test_refs_only_body_fails_gate(self):
+        self._assert_gate("Refs #1585\n", None)
+        self._assert_gate("References https://github.com/akasper/plate/issues/1585\n", None)
+
+    def test_closes_body_passes_gate(self):
+        self._assert_gate("Closes #1585\n", "1585")
+
+    def test_release_body_links_only_closed_issue(self):
+        self._assert_gate("Closes #1585\n\nRefs #1483\nReferences #1620\n", "1585")
 
 
 if __name__ == "__main__":
