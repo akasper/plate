@@ -1,0 +1,10 @@
+{
+  "slug": "process-config-revocation-tests-1618",
+  "change_type": "hardening",
+  "surface": "tests/test_process_config_revocation_unit.py",
+  "summary": "Adds offline unit tests for process_config parsing/normalization and lease revocation ledger behavior.",
+  "migration_impact": "No downstream action required; adds test coverage only.",
+  "agent_notes": "Run PYTHONPATH=src python -m pytest -q tests/test_process_config_revocation_unit.py to verify.",
+  "breaking": false,
+  "links": ["#1618"]
+}
