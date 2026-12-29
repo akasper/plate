@@ -254,7 +254,9 @@ def format_failure_message(result: ReviewModelGateResult) -> str:
         f"## ⚠️ {FAILURE_HEADING}",
         "",
         "Record author and reviewer models in the **Agent review models** table. "
-        "Human merge approval is unchanged; this gate only blocks same-model self-review.",
+        "Human merge approval is unchanged; this gate blocks missing model rows and "
+        "same-model self-review. Maintainers can set the repository variable "
+        "`PLATE_REVIEWER_MODEL_GATE=warn` to downgrade it to warnings.",
         "",
     ]
     for err in result.errors:
@@ -265,8 +267,9 @@ def format_failure_message(result: ReviewModelGateResult) -> str:
 def run_gate(body: str, *, enforce: bool = False) -> int:
     """Return 0 unless ``enforce`` is true and the table fails.
 
-    Warn-only by default (first release): problems are printed as GitHub warnings so
-    adopters can add the table before the check starts blocking.
+    The generated plate-pr-gates workflow passes ``--enforce`` unless the repository
+    variable ``PLATE_REVIEWER_MODEL_GATE`` is ``warn`` (#1578). Without ``enforce``,
+    problems are printed as GitHub warnings.
     """
     result = evaluate_review_model_gate_from_body(body)
     for warning in result.warnings:
@@ -291,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--enforce",
         action="store_true",
-        help="Exit non-zero when the table is missing or author equals reviewer (default: warn only)",
+        help="Exit non-zero when the table is missing or author equals reviewer (pr-gates passes this unless PLATE_REVIEWER_MODEL_GATE=warn; without it, warn only)",
     )
     parser.add_argument(
         "path",

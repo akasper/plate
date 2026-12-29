@@ -437,13 +437,19 @@ jobs:
           github.event_name == 'pull_request_review_comment'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATE_REVIEWER_MODEL_GATE: ${{ vars.PLATE_REVIEWER_MODEL_GATE }}
         run: |
           # pr-gates failure marker: Reviewer model must differ from author model
           set -euo pipefail
           export PYTHONPATH="${GITHUB_WORKSPACE}/src"
           pr_number="${{ github.event.pull_request.number }}"
           body="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}" --jq .body)"
-          printf '%s' "${body}" | python3 -m plate_core.pr_reviewer_model_gate --stdin
+          enforce_flag="--enforce"
+          if [ "${PLATE_REVIEWER_MODEL_GATE:-}" = "warn" ]; then
+            echo "::warning title=Reviewer model (warn-only)::gate downgraded by PLATE_REVIEWER_MODEL_GATE=warn."
+            enforce_flag=""
+          fi
+          printf '%s' "${body}" | python3 -m plate_core.pr_reviewer_model_gate --stdin ${enforce_flag}
 
       - name: Gate — Feature release fragment (labels)
         if: |

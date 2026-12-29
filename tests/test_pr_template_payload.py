@@ -14,6 +14,7 @@ from plate_core.bootstrap import (
 )
 from plate_core.github_client import GhApiError
 from plate_core.import_payload import import_payload
+from plate_core.pr_reviewer_model_gate import run_gate
 from plate_core.template_payload import payload_root
 
 
@@ -31,6 +32,7 @@ class PullRequestTemplateContentTests(unittest.TestCase):
         "## Summary",
         "## What changed",
         "## How verified",
+        "## Agent review models",
         "## Links",
         "## Visual evidence",
     )
@@ -44,7 +46,6 @@ class PullRequestTemplateContentTests(unittest.TestCase):
         text = _repo_template_path().read_text(encoding="utf-8")
         for heading in self.REQUIRED_SECTIONS:
             self.assertIn(heading, text, msg=f"missing section {heading}")
-        self.assertNotIn("\n|", text, "tables must not appear in the slim template")
         self.assertIn("Closes #N", text)
         self.assertIn("apply exactly one pr type label", text.lower())
         self.assertIn(".agentic/releases/", text)
@@ -52,6 +53,16 @@ class PullRequestTemplateContentTests(unittest.TestCase):
         self.assertIn("Visual evidence: not applicable —", text)
         self.assertIn("Do not commit images", text)
         self.assertIn("320px", text)
+
+    def test_model_table_must_be_filled_to_pass_enforced_gate(self):
+        for path in (_repo_template_path(), _payload_template_path()):
+            with self.subTest(path=path):
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(run_gate(text, enforce=True), 1)
+                filled = text.replace(
+                    "| **Author model** | |", "| **Author model** | claude-opus-5.6 |"
+                ).replace("| **Reviewer model** | |", "| **Reviewer model** | copilot |")
+                self.assertEqual(run_gate(filled, enforce=True), 0)
 
 
 class PullRequestTemplateImportTests(unittest.TestCase):
