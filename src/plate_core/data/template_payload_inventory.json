@@ -36,6 +36,10 @@
       "classification": "copy_to_downstream"
     },
     {
+      "path": ".agentic/references/registry.json",
+      "classification": "copy_to_downstream"
+    },
+    {
       "path": ".agentic/releases/unreleased/README.md",
       "classification": "copy_to_downstream"
     },

@@ -12,10 +12,20 @@ from .markers import (
     MarkerParseError,
     MarkerSection,
 )
+from .resource_registry import (
+    ResourceRegistryError,
+    is_valid_resource_registry,
+    load_resource_registry,
+    validate_resource_registry,
+)
 
 __all__ = [
     "markers",
     "MarkerParser",
     "MarkerParseError",
     "MarkerSection",
+    "ResourceRegistryError",
+    "is_valid_resource_registry",
+    "load_resource_registry",
+    "validate_resource_registry",
 ]
