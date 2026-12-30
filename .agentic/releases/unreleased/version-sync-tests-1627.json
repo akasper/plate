@@ -1,0 +1,10 @@
+{
+  "slug": "version-sync-tests-1627",
+  "change_type": "hardening",
+  "surface": "src/plate_core/version_sync.py",
+  "summary": "Adds offline unit tests covering repository version discovery and sync helpers.",
+  "migration_impact": "No downstream migration required; test-only hardening change.",
+  "agent_notes": "Run PYTHONPATH=src python -m pytest tests/test_version_sync_unit.py to verify version sync behavior locally.",
+  "breaking": false,
+  "links": ["#1627"]
+}
