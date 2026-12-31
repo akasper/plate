@@ -1,0 +1,13 @@
+{
+  "slug": "issue-closed-usage-tests-1629",
+  "change_type": "hardening",
+  "surface": "src/plate_core/issue_closed_usage.py",
+  "summary": "Adds offline unit tests for the issue-closed usage harvest helpers.",
+  "migration_impact": "No downstream action required; test-only coverage.",
+  "migration_guidance": [
+    "1. No action required -- pure test coverage with no runtime behavior change."
+  ],
+  "agent_notes": "Run tests/test_issue_closed_usage_unit.py to validate label matching, author trust, and usage-block parsing.",
+  "breaking": false,
+  "links": ["#1629"]
+}
